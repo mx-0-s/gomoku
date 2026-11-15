@@ -113,9 +113,9 @@ The application offers two fixed depths; the root move also counts as one ply:
 | 快速 / Fast | 8 层 / plies | 快棋、弱设备 / quick games, weaker devices |
 | 标准 / Standard | 10 层 / plies | 默认、桌面 / default, desktop |
 
-引擎内部仍保留 `searchDepthForMoves` 的“≤20 手 8 层、>20 手 10 层”分档，供基准测试和单线程回退使用；应用不再依赖它。同分根着仍会随机挑一个，否则同一开局每次都会重演同一盘棋。
+引擎内部仍保留 `searchDepthForMoves` 的“≤20 手 8 层、>20 手 10 层”分档，但应用、基准和单线程回退都不再依赖它（仅保留旧接口和单测）。同分根着仍会随机挑一个，否则同一开局每次都会重演同一盘棋。
 
-The engine still keeps `searchDepthForMoves` ("8 plies up to move 20, 10 after") for benchmarks and the single-threaded fallback; the app no longer uses it. Root moves with identical scores are still picked at random, otherwise every game replays the same line.
+The engine still keeps `searchDepthForMoves` ("8 plies up to move 20, 10 after") only as a legacy API and unit test; the app, benchmarks and single-threaded fallback no longer use it. Root moves with identical scores are still picked at random, otherwise every game replays the same line.
 
 白方节点最大化局面分，黑方节点最小化局面分。每层只考虑靠近已有棋子的候选点。候选生成是威胁优先的：能让己方成五的着点只搜索它自己，对手的成五点只搜索挡点；任何能造出成五点的着法（连四、冲四、跳四）、双四/四三/双活三这类 4 级必胜形，以及对手的 4 级威胁点，无论评分排名第几都一定进入候选；其余候选按棋形分排序补足到前 4 个，因此分支数通常仍是 4，最多 6。叶节点用「己方前三威胁加权 + 4 级点奖励 − 对手同项」评估，两侧分别只按自己的棋形计算，互不掺入，且对双方严格零和；结果被夹在 ±`WIN_SCORE / 2` 之内，保证任何静态局面都不会超过真实的连五分。
 
@@ -215,7 +215,7 @@ Raw self-play totals are dominated by the first-player advantage: read the as-bl
 `bench/tactics.mjs` runs the shared tactical cases and reports a pass rate:
 
 ```powershell
-node bench/tactics.mjs            # 20+ 用例，约 0.2 s
+node bench/tactics.mjs            # 31 条用例，约 5 s
 node bench/tactics.mjs --verbose  # 逐条列出
 ```
 

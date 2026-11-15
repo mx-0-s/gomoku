@@ -89,7 +89,7 @@ node --check js/gomoku-worker.js
 - `evaluatePattern`：`analyzePlacement(...).score`。
 - `levelOf(analysis)`：
   - 5 级：直接成五
-  - 4 级：活四/双四、四三、双活三（`fivePoints >= 2` 或 `four+three` 或 `openThree >= 2`）
+  - 4 级：活四/双四、四三、双活三（`fivePoints >= 2` 或 `fivePoints >= 1 && openThree >= 1` 或 `openThree >= 2`）
   - 3 级：普通冲四或活三
 
 棋形识别方式（不要退回“只数连续子”）：
@@ -170,7 +170,7 @@ node --check js/gomoku-worker.js
 
 ### 5.4 Worker 池
 
-- `POOL_SIZE = min(8, hardwareConcurrency - 1)`；
+- `POOL_SIZE = max(1, min(8, hardwareConcurrency - 1))`；
 - 常驻 Worker，任务队列 + 动态领取；不要退回“每个任务 new Worker/terminate”；
 - 任务消息：`{ id, board, player, candidates, depth, style|intensity }`；
 - 回包：`{ id, results }`，主线程用 `id` 丢弃过期结果；
