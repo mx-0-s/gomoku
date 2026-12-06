@@ -45,6 +45,10 @@ node bench/tactics.mjs --verbose
 node bench/match.mjs --positions 12 --ref-depth 10
 node bench/match.mjs --positions 12 --tactical
 
+# 对战记录回放（守 ±WIN_SCORE/2 假分回归，表格同时报告是否送 VCF）
+node bench/records.mjs --plies 16,18,20
+node bench/records.mjs
+
 # 语法检查
 node --check js/gomoku-engine.js
 node --check js/gomoku-app.js
@@ -73,6 +77,7 @@ node --check js/gomoku-worker.js
 | `bench/tactics.mjs` | 战术通过率基准 |
 | `bench/match.mjs` | 配置对比基准（judge / play） |
 | `bench/positions.mjs` | 确定性随机中盘生成器 |
+| `bench/records.mjs` | 对战记录回放；冷 TT 重算 AI 每一手，退出码守假分回归 |
 
 自对弈模板见 `test/selfplay.mjs`；它只做手动评估，不进入自动化测试。
 
@@ -105,6 +110,7 @@ node --check js/gomoku-worker.js
 
 - 双方各取前三威胁分，按 `1 / 0.2 / 0.05` 加权；
 - 每个 4 级威胁点加 `activeStyle.levelFour`（默认 10,000，最高 14,000）；
+- 每个 `score >= SCORES.openThree`（10,000，即四/活三级）的威胁点再加 `THREAT_BREADTH`（1,500，最多 20 个），双方对称。这是 top3 在多威胁点局面下饱和的修正；仍是点级统计，不是按线去重。
 - **换色反对称**：`raw = own - threat`，双方用同一个系数 1.0。不要给对手乘大于 1 的系数 —— `searchRootMove` 只返回白方视角分，黑方靠取最小来用，非对称系数会让黑方实际变成「自攻 1.1、防白 1.0」，两色不再是同一个棋手（minimax 本身自洽，坏在缺少镜像）。`test/selfplay.mjs` 之外的对称性验证方法见第 9 节；
 - 结果夹在 `±WIN_SCORE/2`，保证真实连五分永远高于静态分。
 
@@ -115,15 +121,17 @@ node --check js/gomoku-worker.js
 - `searchRootMove(board, move, player, depth)`：根着搜索；**分数始终是白方视角**。
 - `alphaBeta(...)`：白方最大化、黑方最小化；Zobrist 双键 + 直接映射 TT（`2^17`）；PVS 零窗口探测；TT move 优先排序。
 - `getSearchMoves`：强制着法优先（成五、挡五、任意造四、4 级威胁、对手 4 级点），再按棋形分补足到 4 个，强制着最多 6 个。
+- `SEARCH_BRANCH_LIMIT` 默认 4。试过 5：同机 3 个中盘 × 12 根着 D10，节点/时间约 2.4×；4 局 D8 自对弈 2–2 且全部黑胜，没有可辨收益，已回退。再想加宽，先补一个能分辨小改动的裁判。
 - `leafScore`：`|eval| >= 10,000` 时进入 `resolveThreats` 静止搜索。
-- `searchDepthForMoves` 仍保留“≤20 手 8 层、>20 手 10 层”，但**应用层已不再使用**；现在应用用快速 D8 / 标准 D10 固定档。
+- 静止搜索的「四」层在静态评估前必须先补上对手被迫的成五挡点（`fivePointsThrough`）。缺这一步时，未挡的成五点会让 `evaluateBoard` 夹到 `±WIN_SCORE/2`，假分沿 `leafScore → alphaBeta → searchRootMove` 一路传到根节点；`bench/records.mjs` 直接守这条。
+- `searchDepthForMoves` 仍保留“≤20 手 8 层、>20 手 10 层”，但**应用层已不再使用**；现在应用用标准 D10 / 深度 D12 固定档。
 
 ### 4.4 VCF / VCT
 
 - `findVcfWin`：只走造四着法，对手被迫单点挡；用于进攻和根着防守。
 - `findVctWin`：把活三也作为逼着；防线点由 `OPEN_THREE_DEFENSE` 给出（连三两端，跳三端点+断点）。
 - VCT 是**保守证明**：如果防守方已有成五点或造四点，直接放弃这条线；找不到不代表不存在，找到则应是真必胜。
-- VCT 防守只在**安静根着**上运行（根着自己造出四/活三时，对手必须先应这手，VCT 前提不成立）。
+- VCT 防守只在**安静根着**上运行（根着自己造出四/活三时，对手必须先应这手，VCT 前提不成立）。安静根着额外用 `VCT_DEFENSE_NODES`（1,000）检查对手 VCT；400→1000 实测约 +17% 时间（VCT 搜索不计入 alpha-beta 节点）。
 - 不要在没有新测试的情况下删除这些保守检查，否则会把“看起来像胜”的线路当成必胜。
 
 ### 4.5 黑方第三手小开局库
@@ -140,10 +148,11 @@ node --check js/gomoku-worker.js
 
 ### 5.1 速度档
 
-- 快速：全程 D8；
 - 标准：全程 D10；
+- 深度：全程 D12；
+- 快速 D8 已移除；旧的 `gomoku-speed=fast` 会迁移为标准 D10；
 - 自对弈演示固定标准 D10，速度切换在该模式下禁用；
-- 默认：`navigator.hardwareConcurrency >= 8` 用标准，否则快速；
+- 默认标准 D10；
 - 选择存在 `localStorage` 的 `gomoku-speed`。
 
 ### 5.2 执子颜色与自对弈
@@ -180,7 +189,7 @@ node --check js/gomoku-worker.js
 ### 5.5 根着
 
 - 主线程先算全盘空位分（`scoreMove`）；
-- 根着 = `getSearchMoves(...)` 的强制着法 + 静态高分，共 **12 个**（`ROOT_LIMIT`）；
+- 根着 = `getSearchMoves(...)` 的强制着法 + 静态高分，共 **8 个**（`ROOT_LIMIT`）；8 个正好在 7–8 个 Worker 上跑一轮，judge 实测 12 与 8 选点质量相同、12 多花约 39% CPU；
 - 每个根着一个 Worker 任务，池动态调度；
 - 同分根着随机选一个，避免每局完全重演。
 
@@ -231,6 +240,7 @@ node --check js/gomoku-worker.js
 ### 改搜索
 
 - 先跑 `bench/match.mjs` 记录改前基线；
+- 改静止搜索/叶评估时同时跑 `bench/records.mjs --plies 16,18,20`（本地有记录时）；它直接指出根着被夹到 ±WIN/2 的假分，并在表格里报告记录着法是否送对手 VCF，比平均损失更早暴露回归；
 - 任何 PVS/TT 改动都要验证冷/热 TT 分数一致（同一局面同深度重复搜索应得到相同分数）；
 - 不要增加每个节点的分配；当前性能瓶颈是 `analyzePlacement`，历史上一次朴素重写让 D10 慢了 5 倍。
 
@@ -242,25 +252,25 @@ node --check js/gomoku-worker.js
   - `syncOptionAvailability()`；
   - `localStorage` 读写；
   - README 的操作说明。
-- 现有交互：落子前 `hoverPoint` 半透明预览（`mousemove`/`mouseleave`）、`R` 重开、`U` 悔棋；AI 完成后 `searchStatus` 显示 `D10 · 12R · 83kN · 1.4s` 形式的搜索统计（`lastSearchMeta`）。
+- 现有交互：落子前 `hoverPoint` 半透明预览（`mousemove`/`mouseleave`）、`R` 重开、`U` 悔棋；AI 完成后 `searchStatus` 显示 `D10 · 8R · 62kN · 0.8s` 形式的搜索统计（`lastSearchMeta`）。
 - DOM 级验证可以用假 DOM + 假 Worker（见第 9 节），避免依赖真实浏览器。
 
 ---
 
 ## 8. 性能与基准（参考值）
 
-Node 单线程、冷 TT、3 个随机中盘、12 个根着：
+Node 单线程、冷 TT、3 个随机中盘、**8 个根着**：
 
 | 深度 | 总耗时 | 最慢单根着 | 节点数 |
 | ---: | ---: | ---: | ---: |
-| D8 | ~3.4 s | ~0.27 s | ~19k |
-| D10 | ~11.1 s | ~1.13 s | ~70k |
+| D10 | ~6.1 s | ~0.74 s | ~62k |
+| D12 | ~26.5 s | ~3.1 s | ~252k |
 
-浏览器 7–8 个 Worker 动态领取后，大致：
+浏览器 7–8 个 Worker、8 个根着一轮后，大致：
 
-- 快速 D8：0.4–0.5 秒/手；
-- 标准 D10：1.4–2.5 秒/手（冷 TT，热起来会快）；
-- 自对弈：D8 约 26 秒/局、31 手；D10 约 118 秒/局、64 手；这些都是历史样本，硬件不同会变。
+- 标准 D10：0.8–1.5 秒/手（冷 TT，热起来会快）；
+- 深度 D12：3–6 秒/手（同机 D12 最慢单根着约 3.1 s）；
+- 自对弈固定标准 D10：约 118 秒/局、64 手（历史样本）。
 
 性能判断以“同机改前/改后对比”为准，不要拿不同机器/不同局面的绝对数字下结论。
 
@@ -276,7 +286,7 @@ Node 单线程、冷 TT、3 个随机中盘、12 个根着：
 
 - `--mode play` 受先手优势主导，接近 50% 只说明分不出，不代表一样强；
 - 随机中盘里两个配置经常选同一手，全 0 是正常结果；用 `--tactical` 或更多样本拉开差距；
-- `bench/match.mjs` 的 profile 目前支持 `depth=`、`roots=`、`vcf=`，还没有 `style` 参数；要测棋风需自行扩展。
+- `bench/match.mjs` 的 profile 支持 `depth=`、`roots=`、`vcf=`、`engine=`、`intensity=`；参考搜索和局面池固定用仓库引擎，所以不同 `engine=` 副本的分差可比。比较两个都不同于仓库引擎的变体时，用 `--ref-engine` 指向一个固定副本，避免“谁正好是参考引擎谁占便宜”。要测棋风用 `intensity=`，并用 `--ref-intensity` 把参考放在中立档（0 vs 100 用 50）。
 
 ### 自对弈 harness（`test/selfplay.mjs`）
 
@@ -321,7 +331,7 @@ profile 字段：`name / engine / depth / roots / vcf / vct / intensity`，文�
 - 假 Worker 收到 `{id, board, player, candidates, depth}` 后同步调用引擎并回包；
 - 点击 canvas 中心（600×600 时 margin 27、cell 39，中心 300,300）；
 - 轮询 `#moveCount` 是否为 `2`；
-- 可验证快速/标准深度、滑杆、重开后的 Worker 池重建。
+- 可验证标准/深度两档、滑杆、重开后的 Worker 池重建。
 
 ---
 
@@ -330,7 +340,8 @@ profile 字段：`name / engine / depth / roots / vcf / vct / intensity`，文�
 - VCT 是保守版：防守方有反四时直接放弃，可能漏掉一些真实胜；不是完整 threat-space search。
 - VCT 防守只查安静根着，不模拟“我方造威胁、对手被迫应”的线路。
 - 只有黑方第三手的花月/浦月小开局库；白方前几手仍靠搜索，固定开局下容易重复。
-- 静态评估是“点级 top3 + 4 级点计数”，仍会高估同一线上的多个点；还不是按线去重。
+- 静态评估是“点级 top3 + 4 级点计数 + 威胁点广度”，仍会高估同一线上的多个点；还不是按线去重。
+- 静止搜索的四层只补一个被迫挡点；若这个挡点本身给防守方造出新的成五点，评估仍可能夹到 ±`WIN_SCORE/2`（少见，但别把这种值当成真分；`bench/records.mjs` 会把夹取值标出来）。
 - TT 是直接映射、无 aging；风格切换清表。
 - 没有时间预算（产品决定，不要加）。
 - 自对弈样本仍偏小，棋力结论要谨慎。

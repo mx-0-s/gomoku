@@ -4,6 +4,10 @@
 # Experimental speed engine (manual A/B only, not loaded by the app).
 /bench/variants/
 
+# Exported game records are local analysis data, not part of the project.
+/gomoku-*.json
+/records/
+
 # Operating-system files
 Thumbs.db
 .DS_Store

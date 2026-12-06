@@ -70,13 +70,18 @@
         }
     }
     const WIN_SCORE = 1_000_000_000;
+    // 5 was measured at ~2.4x nodes/time on three mid-game positions, and a 4-game self-play
+    // sample was 2-2 with every game won by Black, i.e. no visible gain. Keep the cheaper 4
+    // until a stronger harness shows a difference.
     const SEARCH_BRANCH_LIMIT = 4;
     const MAX_FORCED_MOVES = 6;
     const VCF_MAX_DEPTH = 20;
     const VCF_MAX_NODES = 2000;
     const VCT_MAX_DEPTH = 12;
     const VCT_MAX_NODES = 1200;
-    const VCT_DEFENSE_NODES = 400;
+    // 400 -> 1000 costs about +17% per move on the same three positions (the VCT search does
+    // not add alpha-beta nodes), and lets the root defense look one threat deeper.
+    const VCT_DEFENSE_NODES = 1000;
     // Empty cells inside a live-three window that actually stop it turning into an open
     // four. A contiguous three only has its two ends; a jump three also has the gap.
     const OPEN_THREE_DEFENSE = {
@@ -99,6 +104,12 @@
         openTwo: 1_000,
         two: 100
     };
+    // Weight of one additional point that already makes a four or a live three. The top-three
+    // aggregation saturates when the same side has several separate threats, so a multi-threat
+    // net only shows up as one big point score; this term counts how many such points exist.
+    // Symmetric for both colours (own minus opponent), and free: the per-point scores are
+    // already computed in evaluateBoard.
+    const THREAT_BREADTH = 1_500;
     // Play-style slider. 0 is Balanced and 1 is Attack; intermediate values interpolate the
     // aggregation weights and the VCT attack budget. Immediate wins/blocks, forced
     // candidates and VCT defense never change.
@@ -689,11 +700,14 @@
         // point scores alone saturate because both ends of one three already score high.
         let ownLevelFour = 0;
         let opponentLevelFour = 0;
+        let ownThreatPoints = 0;
+        let opponentThreatPoints = 0;
 
         for (const move of listCandidateMoves(board)) {
             const ownAnalysis = analyzePlacement(board, move.row, move.col, player);
             const own = ownAnalysis.score;
             if (levelOf(ownAnalysis) >= 4) ownLevelFour++;
+            if (own >= SCORES.openThree) ownThreatPoints++;
             if (own > ownBest) {
                 ownThird = ownSecond;
                 ownSecond = ownBest;
@@ -708,6 +722,7 @@
             const threatAnalysis = analyzePlacement(board, move.row, move.col, opponent);
             const threat = threatAnalysis.score;
             if (levelOf(threatAnalysis) >= 4) opponentLevelFour++;
+            if (threat >= SCORES.openThree) opponentThreatPoints++;
             if (threat > opponentBest) {
                 opponentThird = opponentSecond;
                 opponentSecond = opponentBest;
@@ -722,9 +737,11 @@
 
         const levelFourWeight = activeStyle.levelFour;
         const own = ownBest + 0.2 * ownSecond + 0.05 * ownThird
-            + levelFourWeight * Math.min(ownLevelFour, 8);
+            + levelFourWeight * Math.min(ownLevelFour, 8)
+            + THREAT_BREADTH * Math.min(ownThreatPoints, 20);
         const threat = opponentBest + 0.2 * opponentSecond + 0.05 * opponentThird
-            + levelFourWeight * Math.min(opponentLevelFour, 8);
+            + levelFourWeight * Math.min(opponentLevelFour, 8)
+            + THREAT_BREADTH * Math.min(opponentThreatPoints, 20);
         const raw = own - threat;
         const cap = WIN_SCORE / 2;
         return Math.max(-cap, Math.min(cap, raw));
@@ -877,16 +894,20 @@
         if (five.length >= 2) {
             return other === 2 ? WIN_SCORE - ply : -WIN_SCORE + ply;
         }
-        if (budget <= 0 || ctx.nodes >= QUIESCE_NODES) return evaluateBoard(board, 2);
         if (five.length === 1) {
-            // Blocking the single five point is the only playable move.
+            // Blocking the single five point is the only playable move. Play it even when the
+            // budget is spent: skipping the block lets evaluateBoard see an unblocked five
+            // point and clamp the score to +/-WIN_SCORE/2, which then reads as a real win or
+            // loss all the way up at the root.
             ctx.nodes++;
             const block = five[0];
             board[block.row][block.col] = sideToMove;
-            const score = resolveThreats(board, other, ply + 1, budget - 1, ctx);
+            const exhausted = budget <= 0 || ctx.nodes >= QUIESCE_NODES;
+            const score = exhausted ? evaluateBoard(board, 2) : resolveThreats(board, other, ply + 1, budget - 1, ctx);
             board[block.row][block.col] = 0;
             return score;
         }
+        if (budget <= 0 || ctx.nodes >= QUIESCE_NODES) return evaluateBoard(board, 2);
 
         const mine = fourThreatPoints(board, sideToMove);
         const theirs = fourThreatPoints(board, other);
@@ -906,7 +927,19 @@
         let best = maximizing ? -Infinity : Infinity;
         for (const move of moves) {
             board[move.row][move.col] = sideToMove;
-            const score = evaluateBoard(board, 2);
+            // A four played here leaves a five point, and the opponent must answer it. Play
+            // that forced block before scoring: an unblocked five point on the board makes
+            // evaluateBoard clamp to +/-WIN_SCORE/2, a fake win/loss that dwarfs every real
+            // score and travels all the way up to the root.
+            const reply = fivePointsThrough(board, move.row, move.col, sideToMove)[0];
+            let score;
+            if (reply) {
+                board[reply.row][reply.col] = other;
+                score = evaluateBoard(board, 2);
+                board[reply.row][reply.col] = 0;
+            } else {
+                score = evaluateBoard(board, 2);
+            }
             board[move.row][move.col] = 0;
             if (maximizing ? score > best : score < best) best = score;
         }

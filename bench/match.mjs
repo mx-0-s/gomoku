@@ -1,15 +1,56 @@
+// Usage:
+//   node bench/match.mjs --positions 12 --ref-depth 10
+//   node bench/match.mjs --positions 6 --ref-depth 12 --a "depth=10,engine=bench/variants/x.js" --b "depth=10"
+//   node bench/match.mjs --ref-engine bench/variants/reference.js --a "engine=bench/variants/a.js" --b "engine=bench/variants/b.js"
+//   node bench/match.mjs --ref-intensity 50 --a "depth=10,intensity=100" --b "depth=10,intensity=0"
+//   node bench/match.mjs --a "depth=10,intensity=100" --b "depth=10,intensity=0"
+//   node bench/match.mjs --mode play
+//
+// Profile fields: name, depth, roots, vcf, engine, intensity. The reference search and the
+// position pool come from the repository engine unless --ref-engine points at a fixed copy;
+// comparing two variants against a third, neutral reference avoids favouring whichever
+// variant happens to be the repository engine.
+
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { generatePositions } from './positions.mjs';
 
 const require = createRequire(import.meta.url);
-const engine = require('../js/gomoku-engine.js');
+const DEFAULT_ENGINE = fileURLToPath(new URL('../js/gomoku-engine.js', import.meta.url));
+
+function argValue(name) {
+    const index = process.argv.indexOf(name);
+    return index === -1 ? null : process.argv[index + 1];
+}
+
+const REFERENCE_ENGINE = argValue('--ref-engine')
+    ? path.resolve(argValue('--ref-engine'))
+    : DEFAULT_ENGINE;
+// A style comparison must not let the reference sit on one of the two settings, so the
+// reference intensity is configurable (50 is the neutral midpoint for 0 vs 100).
+const REFERENCE_INTENSITY = Math.max(0, Math.min(100, Number(argValue('--ref-intensity') ?? 0)));
+// The reference search and the position pool always use the same engine instance, so both
+// profiles are measured with the same yardstick even when they play with different builds.
+const engine = require(REFERENCE_ENGINE);
+if (typeof engine.setAttackIntensity === 'function') {
+    engine.setAttackIntensity(REFERENCE_INTENSITY / 100);
+}
+
+function loadEngine(enginePath) {
+    const resolved = require.resolve(enginePath);
+    // Two profiles must never share a module instance: the TT and the active style are module
+    // globals, so a shared cache would leak one profile's scores into the other.
+    delete require.cache[resolved];
+    return require(resolved);
+}
 
 // ---------------------------------------------------------------------------------------
 // Profiles
 // ---------------------------------------------------------------------------------------
 
 function parseProfile(text, fallbackName) {
-    const profile = { name: fallbackName, depth: 8, vcf: true, roots: 8 };
+    const profile = { name: fallbackName, engine: DEFAULT_ENGINE, depth: 8, vcf: true, roots: 8, intensity: 0 };
     for (const part of text.split(',')) {
         const [key, value] = part.split('=');
         if (!key) continue;
@@ -17,37 +58,43 @@ function parseProfile(text, fallbackName) {
         else if (key === 'roots') profile.roots = Number(value);
         else if (key === 'vcf') profile.vcf = value !== '0' && value !== 'false';
         else if (key === 'name') profile.name = value;
+        else if (key === 'engine') profile.engine = path.isAbsolute(value) ? value : path.resolve(process.cwd(), value);
+        else if (key === 'intensity') profile.intensity = Math.max(0, Math.min(100, Number(value) || 0));
     }
     return profile;
 }
 
-function argValue(name) {
-    const index = process.argv.indexOf(name);
-    return index === -1 ? null : process.argv[index + 1];
+function createProfile(config) {
+    const engineModule = loadEngine(config.engine);
+    if (typeof engineModule.setAttackIntensity === 'function') {
+        engineModule.setAttackIntensity(config.intensity / 100);
+    }
+    return { ...config, engine: engineModule };
 }
 
-function topRoots(board, player, count) {
-    return engine.listEmptyPoints(board)
-        .map(move => ({ ...move, score: engine.scoreMove(board, move.row, move.col, player) }))
+function topRoots(engineModule, board, player, count) {
+    return engineModule.listEmptyPoints(board)
+        .map(move => ({ ...move, score: engineModule.scoreMove(board, move.row, move.col, player) }))
         .sort((a, b) => b.score - a.score)
         .slice(0, count);
 }
 
 // What the app would play for `player` under a given profile.
 function chooseMove(board, player, profile) {
+    const engineModule = profile.engine;
     const opponent = player === 1 ? 2 : 1;
-    const win = engine.findImmediateMove(board, player);
+    const win = engineModule.findImmediateMove(board, player);
     if (win) return { move: win, source: 'win' };
-    const block = engine.findImmediateMove(board, opponent);
+    const block = engineModule.findImmediateMove(board, opponent);
     if (block) return { move: block, source: 'block' };
     if (profile.vcf) {
-        const vcf = engine.findVcfWin(board, player);
+        const vcf = engineModule.findVcfWin(board, player);
         if (vcf) return { move: vcf.move, source: 'vcf' };
-        const vct = engine.findVctWin(board, player);
+        const vct = engineModule.findVctWin(board, player);
         if (vct) return { move: vct.move, source: 'vct' };
     }
-    const results = topRoots(board, player, profile.roots)
-        .map(move => engine.searchRootMove(board, move, player, profile.depth));
+    const results = topRoots(engineModule, board, player, profile.roots)
+        .map(move => engineModule.searchRootMove(board, move, player, profile.depth));
     // Scores are always from White's point of view: White maximises, Black minimises.
     results.sort((a, b) => (player === 2 ? b.score - a.score : a.score - b.score));
     return { move: results[0], source: 'search' };
@@ -71,7 +118,7 @@ function judge(profiles, options) {
         });
     }
     positions = positions.slice(0, options.positions);
-    console.log(`judge: ${positions.length} positions${options.tactical ? ' (forcing)' : ''}, reference depth ${options.refDepth}, roots ${options.roots}\n`);
+    console.log(`judge: ${positions.length} positions${options.tactical ? ' (forcing)' : ''}, reference ${path.basename(REFERENCE_ENGINE)} ${REFERENCE_INTENSITY}% depth ${options.refDepth}, roots ${options.roots}\n`);
     if (positions.length === 0) {
         console.log('no positions matched the filter; try a larger --positions value');
         return;
@@ -81,7 +128,7 @@ function judge(profiles, options) {
     let skipped = 0;
 
     for (const position of positions) {
-        const refResults = topRoots(position, 2, options.roots)
+        const refResults = topRoots(engine, position, 2, options.roots)
             .map(move => engine.searchRootMove(position, move, 2, options.refDepth))
             .sort((a, b) => b.score - a.score);
         const best = refResults[0];
@@ -135,7 +182,7 @@ function judge(profiles, options) {
 const OPENINGS = [[6, 7], [7, 6], [6, 6], [8, 8], [6, 8], [8, 6]];
 
 function playGame(blackProfile, whiteProfile, whiteOpening) {
-    const board = engine.createBoard();
+    const board = blackProfile.engine.createBoard();
     board[7][7] = 1;
     board[whiteOpening[0]][whiteOpening[1]] = 2;
     let mover = 1;
@@ -144,7 +191,7 @@ function playGame(blackProfile, whiteProfile, whiteOpening) {
         const { move } = chooseMove(board, mover, profile);
         if (!move || board[move.row][move.col] !== 0) return { winner: 0, plies: ply };
         board[move.row][move.col] = mover;
-        if (engine.checkWin(board, move.row, move.col, mover)) return { winner: mover, plies: ply + 1 };
+        if (blackProfile.engine.checkWin(board, move.row, move.col, mover)) return { winner: mover, plies: ply + 1 };
         mover = mover === 1 ? 2 : 1;
     }
     return { winner: 0, plies: 225 };
@@ -184,8 +231,8 @@ const options = {
     tactical: process.argv.includes('--tactical'),
     verbose: process.argv.includes('--verbose')
 };
-const profileA = parseProfile(argValue('--a') || 'depth=6,vcf=1,name=normal', 'normal');
-const profileB = parseProfile(argValue('--b') || 'depth=2,vcf=0,name=easy', 'easy');
+const profileA = createProfile(parseProfile(argValue('--a') || 'depth=6,vcf=1,name=normal', 'normal'));
+const profileB = createProfile(parseProfile(argValue('--b') || 'depth=2,vcf=0,name=easy', 'easy'));
 
 if (mode === 'play') play(profileA, profileB);
 else judge([profileA, profileB], options);

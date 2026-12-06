@@ -6,7 +6,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Persistent workers: creating a Worker (and re-running importScripts) costs more than
     // a shallow search, so the pool is built once and reused for every move in the game.
     const POOL_SIZE = Math.max(1, Math.min(MAX_WORKERS, (navigator.hardwareConcurrency || 2) - 1));
-    const ROOT_LIMIT = 12;
+    // Eight roots fit one scheduling round on the usual 7-8 worker pool. The judge measured
+    // 8 and 12 roots as identical in move quality (mean loss 277, 9/11 best) with 12 roots
+    // costing ~39% more CPU, so 12 bought nothing.
+    const ROOT_LIMIT = 8;
 
     let board = createBoard();
     let currentPlayer = 1;
@@ -47,8 +50,11 @@ document.addEventListener('DOMContentLoaded', () => {
     HUMAN = humanColor;
     AI = humanColor === 1 ? 2 : 1;
 
-    const defaultSpeed = (navigator.hardwareConcurrency || 2) >= 8 ? 'standard' : 'fast';
-    let speedMode = readPreference('gomoku-speed', defaultSpeed);
+    // D8 is gone: the two tiers are Standard D10 and Deep D12. Older `fast` preferences
+    // migrate to Standard, so a returning player is not dropped into a much slower tier
+    // without asking.
+    let speedMode = readPreference('gomoku-speed', 'standard');
+    if (speedMode !== 'deep') speedMode = 'standard';
     // Migrate the old balanced/attack toggle: attack becomes 100%, balanced 0%.
     const legacyStyle = readPreference('gomoku-style', '');
     const storedIntensity = readPreference('gomoku-attack', legacyStyle === 'attack' ? '100' : '0');
@@ -74,7 +80,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function searchDepth() {
         if (selfPlay) return 10;
-        return speedMode === 'fast' ? 8 : 10;
+        return speedMode === 'deep' ? 12 : 10;
     }
 
     const canvas = document.getElementById('gameCanvas');
@@ -362,9 +368,9 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         speedDescription.textContent = selfPlay
             ? '自对弈：黑白双方固定使用标准 D10（10 层搜索）。'
-            : (speedMode === 'fast'
-                ? '快速：全程 8 层，12 个根着。'
-                : '标准：全程 10 层，12 个根着，思考更久。');
+            : (speedMode === 'deep'
+                ? '深度：全程 12 层，8 个根着，最慢但最强。'
+                : '标准：全程 10 层，8 个根着。');
     }
 
     function intensityDescription(value) {
@@ -459,9 +465,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const depth = searchDepth();
         const rootMoves = [];
         const seen = new Set();
-        // Forcing moves come first, then the best static scores. Twelve roots instead of
-        // four to eight means a good defensive point no longer has to beat every quiet move
-        // just to be searched at all.
+        // Forcing moves come first, then the best static scores. Eight roots is one worker
+        // round on the usual pool, and the judge showed no move-quality gain from twelve.
         for (const move of [...GomokuEngine.getSearchMoves(snapshot, player, ROOT_LIMIT), ...rankedMoves]) {
             const key = move.row * SIZE + move.col;
             if (seen.has(key)) continue;

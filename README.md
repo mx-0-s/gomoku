@@ -22,19 +22,19 @@ Open <http://localhost:8000/> in a browser. Use the local HTTP server to enable 
 
 - 对局模式可选择“你执黑”“你执白”或“自对弈演示”。自对弈中黑白双方都由 AI 自动行棋，固定使用标准 D10，并分别用“黑方棋风 / 白方棋风”两根滑杆独立控制进攻强度。
 - 点击棋盘交叉点落子；支持重新开始、悔棋、计时、步数统计和胜负提示。
-- “思考速度”可选快速 D8 或标准 D10，自对弈模式固定为标准 D10；“进攻强度”是一根 0%–100% 的滑杆，0% 为均衡、100% 为强攻。默认档按设备核心数选择，并记住上次选择。
+- “思考速度”可选标准 D10 或深度 D12（快速 D8 已移除），自对弈模式固定为标准 D10；“进攻强度”是一根 0%–100% 的滑杆，0% 为均衡、100% 为强攻。默认标准档，并记住上次选择。
 - 落子前悬停会显示半透明预览；`R` 重新开始、`U` 悔棋；AI 完成后状态栏显示深度、根着数、节点数和耗时。
 
 - Choose **you play Black**, **you play White**, or **self-play demo**. In self-play both colours move automatically with the standard D10 AI, and separate **Black style / White style** sliders control each side's attack intensity.
 - Click an intersection to place a stone. Restart, undo, timer, move count, and win/draw feedback are supported.
-- **Speed** offers Fast D8 or Standard D10; self-play is always Standard D10. **Attack intensity** is a 0%–100% slider (0% balanced, 100% all-out attack). The default speed follows the device's core count and the last choice is remembered.
+- **Speed** offers Standard D10 or Deep D12 (Fast D8 was removed); self-play is always Standard D10. **Attack intensity** is a 0%–100% slider (0% balanced, 100% all-out attack). The default is Standard, and the last choice is remembered.
 - Hovering shows a translucent placement preview; `R` restarts and `U` undoes; after the AI moves, the status bar shows depth, root count, nodes and elapsed time.
 
 ## 评估函数与极大极小搜索 | Evaluation and Minimax
 
-评估模式采用两阶段流程：先在主线程对棋盘上的**全部空位**评分，再把强制着法与高分根着（12 个）交给 Worker 池运行极大极小搜索。己方立即成五和必须阻挡对手成五的着法会优先处理；两者都不存在时，先尝试一次连续冲四（VCF）强制搜索，见下文。
+评估模式采用两阶段流程：先在主线程对棋盘上的**全部空位**评分，再把强制着法与高分根着（8 个）交给 Worker 池运行极大极小搜索。己方立即成五和必须阻挡对手成五的着法会优先处理；两者都不存在时，先尝试一次连续冲四（VCF）强制搜索，见下文。
 
-Evaluation mode has two stages: score **every empty point** on the main thread, then hand the forcing moves plus the best twelve roots to the Worker pool for minimax. An immediate win or a move that blocks an opponent's immediate win is handled first; when neither exists, a continuous-four (VCF) search runs before the minimax stage.
+Evaluation mode has two stages: score **every empty point** on the main thread, then hand the forcing moves plus the best eight roots to the Worker pool for minimax. An immediate win or a move that blocks an opponent's immediate win is handled first; when neither exists, a continuous-four (VCF) search runs before the minimax stage.
 
 ### 棋形评分 | Pattern Scores
 
@@ -60,9 +60,9 @@ For each candidate, the engine evaluates both players' shapes through the point.
 
 Final move score = own pattern score + opponent pattern score × 1.2 + the original positional-table score. The positional table favors central points. Double-threat bonuses apply when a move creates the corresponding patterns in multiple directions; a double four and a four-plus-open-three are forced wins, so both rank above a lone open four. A gap such as `XX_XX` is scored as a four; when two fours share the same completion point they count as one threat, not a double four.
 
-静态局面评估不再只看“单点最强威胁”：双方各取前三威胁分，按 1 / 0.2 / 0.05 加权，再加上 4 级威胁点计数（每个 10,000）。一个活三的两个延伸点会各自形成活四，只看最高分时它们会饱和；加入计数后，两个独立活三才会明显高于一个活三。
+静态局面评估不再只看“单点最强威胁”：双方各取前三威胁分，按 1 / 0.2 / 0.05 加权，再加上 4 级威胁点计数（每个 10,000）。一个活三的两个延伸点会各自形成活四，只看最高分时它们会饱和；加入计数后，两个独立活三才会明显高于一个活三。双方还各统计“四/活三”级威胁点的个数，每多一个加 1,500（上限 20 个），作为威胁广度的对称项：top3 在多威胁点局面下会饱和，而这一项看的是“有多少个点已经能造四或活三”。它仍然是点级统计，不是按线去重。
 
-The static evaluation no longer reads only the single strongest point threat. Each side's top three threat scores are weighted 1 / 0.2 / 0.05, and every level-4 threat point adds 10,000. Both extension points of one live three score highly and would otherwise saturate the maximum; with the count, two separate live threes clearly outrank one.
+The static evaluation no longer reads only the single strongest point threat. Each side's top three threat scores are weighted 1 / 0.2 / 0.05, and every level-4 threat point adds 10,000. Both extension points of one live three score highly and would otherwise saturate the maximum; with the count, two separate live threes clearly outrank one. Each side also counts its four-or-live-three threat points and adds 1,500 per point (capped at 20) as a symmetric breadth term: top three saturates when threats are spread over several points, while this term asks how many points already make a four or a live three. It is still point-level, not deduplicated by line.
 
 ### 棋风 | Play Style
 
@@ -110,8 +110,8 @@ The application offers two fixed depths; the root move also counts as one ply:
 
 | 模式 / Mode | 深度 / Depth | 用途 / Use |
 | --- | ---: | --- |
-| 快速 / Fast | 8 层 / plies | 快棋、弱设备 / quick games, weaker devices |
-| 标准 / Standard | 10 层 / plies | 默认、桌面 / default, desktop |
+| 标准 / Standard | 10 层 / plies | 默认 / default |
+| 深度 / Deep | 12 层 / plies | 更慢、更强 / slower, stronger |
 
 引擎内部仍保留 `searchDepthForMoves` 的“≤20 手 8 层、>20 手 10 层”分档，但应用、基准和单线程回退都不再依赖它（仅保留旧接口和单测）。同分根着仍会随机挑一个，否则同一开局每次都会重演同一盘棋。
 
@@ -119,17 +119,17 @@ The engine still keeps `searchDepthForMoves` ("8 plies up to move 20, 10 after")
 
 白方节点最大化局面分，黑方节点最小化局面分。每层只考虑靠近已有棋子的候选点。候选生成是威胁优先的：能让己方成五的着点只搜索它自己，对手的成五点只搜索挡点；任何能造出成五点的着法（连四、冲四、跳四）、双四/四三/双活三这类 4 级必胜形，以及对手的 4 级威胁点，无论评分排名第几都一定进入候选；其余候选按棋形分排序补足到前 4 个，因此分支数通常仍是 4，最多 6。叶节点用「己方前三威胁加权 + 4 级点奖励 − 对手同项」评估，两侧分别只按自己的棋形计算，互不掺入，且对双方严格零和；结果被夹在 ±`WIN_SCORE / 2` 之内，保证任何静态局面都不会超过真实的连五分。
 
-只要叶节点的评估绝对值达到「冲四」量级（10,000，即棋盘上已经出现三级以上棋形），就进入**静止搜索**：先处理成五威胁——轮走方能成五直接判胜，对手只有一个成五点就必须挡掉（最多延伸 4 手），有两个成五点则判负；没有成五威胁时再看「四」这一层，只在对手的造四点、以及自己的造四点里各挑一到两个，各补一手后静态评估取最优。四这一层只做一层：递归版本实测要贵约 8 倍，而在没有时间预算的前提下付不起。
+只要叶节点的评估绝对值达到「冲四」量级（10,000，即棋盘上已经出现三级以上棋形），就进入**静止搜索**：先处理成五威胁——轮走方能成五直接判胜，对手只有一个成五点就必须挡掉（最多延伸 4 手），有两个成五点则判负；没有成五威胁时再看「四」这一层，只在对手的造四点、以及自己的造四点里各挑一到两个，各补一手，并把因此产生的成五点按对手的被迫挡点补上，再静态评估取最优。四这一层只做一层：递归版本实测要贵约 8 倍，而在没有时间预算的前提下付不起。缺了“先挡成五点”这一步，未挡的成五点会让静态评估夹到 ±`WIN_SCORE / 2`，这个假分会一路传到根节点。
 
 没有这层时，被夹到边界的叶子全都等于同一个 −`WIN_SCORE / 2`，搜索在视界边缘分不出"必败"和"还挡得住"，只能按着法顺序瞎选。
 
-A leaf whose score reaches the four level (10,000, i.e. a three or better already exists) runs a **quiescence search**. Five threats come first: a side to move that can complete a five wins, a single opponent five point must be blocked (up to four extra plies), and two opponent five points are a loss. With no five threat left, one four layer follows: the opponent's four-making points and the engine's own are each tried (one or two of them) with a single static ply. The four layer is deliberately one ply deep — the recursive version measured about eight times slower, which is unaffordable without a time budget.
+A leaf whose score reaches the four level (10,000, i.e. a three or better already exists) runs a **quiescence search**. Five threats come first: a side to move that can complete a five wins, a single opponent five point must be blocked (up to four extra plies), and two opponent five points are a loss. With no five threat left, one four layer follows: the opponent's four-making points and the engine's own are each tried (one or two of them), the forced block of the five point it creates is played, and only then a single static score is taken. The four layer is deliberately one ply deep — the recursive version measured about eight times slower, which is unaffordable without a time budget. Without the forced block, the unblocked five point makes the static evaluation clamp to ±`WIN_SCORE / 2`, and that fake score travels all the way up to the root.
 
 Without this layer every clamped leaf equals the same −`WIN_SCORE / 2`, and the search cannot tell "lost" from "still defendable" at the horizon, so it picks by move order.
 
-Alpha-Beta 维护当前路径上的上界 `alpha` 与下界 `beta`。当 `beta <= alpha` 时，剩余兄弟分支不可能改变已选结果，因此提前停止该分支搜索。搜索还带一张 Zobrist 双键校验的置换表：同层精确值直接返回，下界/上界只在能剪枝时使用；兄弟节点用 PVS 零窗口探测，只有分数落在窗口内才重新全窗口搜索。根着先取强制着法，再按全盘评分补足到 12 个，交给常驻 Worker 池动态领取；Worker 数量受设备并发数约束，最多 8 个。
+Alpha-Beta 维护当前路径上的上界 `alpha` 与下界 `beta`。当 `beta <= alpha` 时，剩余兄弟分支不可能改变已选结果，因此提前停止该分支搜索。搜索还带一张 Zobrist 双键校验的置换表：同层精确值直接返回，下界/上界只在能剪枝时使用；兄弟节点用 PVS 零窗口探测，只有分数落在窗口内才重新全窗口搜索。根着先取强制着法，再按全盘评分补足到 8 个，交给常驻 Worker 池动态领取；Worker 数量受设备并发数约束，最多 8 个。
 
-Alpha-Beta tracks the current path's lower bound (`alpha`) and upper bound (`beta`). When `beta <= alpha`, remaining sibling branches cannot change the decision, so that branch is pruned. A Zobrist-keyed transposition table returns exact values at sufficient depth and uses lower/upper bounds only when they prune; PVS probes later siblings with a null window and re-searches only when the score lands inside the window. Root moves are the forcing moves first, then the best full-board scores up to twelve, pulled by a persistent Worker pool subject to the device's available concurrency (at most eight).
+Alpha-Beta tracks the current path's lower bound (`alpha`) and upper bound (`beta`). When `beta <= alpha`, remaining sibling branches cannot change the decision, so that branch is pruned. A Zobrist-keyed transposition table returns exact values at sufficient depth and uses lower/upper bounds only when they prune; PVS probes later siblings with a null window and re-searches only when the score lands inside the window. Root moves are the forcing moves first, then the best full-board scores up to eight, pulled by a persistent Worker pool subject to the device's available concurrency (at most eight).
 
 若浏览器无法创建 Worker（例如直接通过 `file://` 打开），程序会回退到单线程 `chooseEvaluationMove`：先成五/挡五，再 VCF/VCT，最后按全盘评分取最高分；棋力弱于并行搜索，完整并行请通过本地 HTTP 启动。
 
@@ -151,9 +151,9 @@ Minimax only reaches ten plies, while forcing sequences often decide the game be
 
 ### 连续活三搜索（VCT）| Continuous Threats (VCT)
 
-VCF 只覆盖冲四，很多杀法是“活三 → 冲四 → 活三”的组合。VCT 把造活三也算作逼着：防守方必须落在活三的防线点（连三的两个端点，跳三的端点与断点），否则攻方下一步就是活四。搜索对每个防线点都尝试，全部失败才返回一条证明。为避免误报，攻方每次落子前先检查防守方是否已有成五点或造四点：有就放弃这条线，因为那类反先手需要另一套应对。单次预算 1200 个节点、12 层；安静的根着还会额外用 400 个节点检查对手 VCT，已经造出四/活三的根着不查，因为对手必须先应这手威胁。
+VCF 只覆盖冲四，很多杀法是“活三 → 冲四 → 活三”的组合。VCT 把造活三也算作逼着：防守方必须落在活三的防线点（连三的两个端点，跳三的端点与断点），否则攻方下一步就是活四。搜索对每个防线点都尝试，全部失败才返回一条证明。为避免误报，攻方每次落子前先检查防守方是否已有成五点或造四点：有就放弃这条线，因为那类反先手需要另一套应对。单次预算 1200 个节点、12 层；安静的根着还会额外用 1000 个节点检查对手 VCT，已经造出四/活三的根着不查，因为对手必须先应这手威胁。
 
-VCF covers continuous fours only, while many kills are "live three → four → live three". VCT treats a live three as forcing too: the defender must play one of its defense points (the two ends of a contiguous three, or the ends and gap of a jump three), otherwise the attacker makes an open four next. Every defense is tried and only a clean sweep returns a proof. To stay sound, the attacker abandons a line whenever the defender already has a five or four threat, since those counter-threats need a different response. A run is capped at 1,200 nodes and 12 plies; a quiet root move also spends 400 nodes checking the opponent's VCT, while a move that already creates a four or live three skips that check because the opponent must answer it first.
+VCF covers continuous fours only, while many kills are "live three → four → live three". VCT treats a live three as forcing too: the defender must play one of its defense points (the two ends of a contiguous three, or the ends and gap of a jump three), otherwise the attacker makes an open four next. Every defense is tried and only a clean sweep returns a proof. To stay sound, the attacker abandons a line whenever the defender already has a five or four threat, since those counter-threats need a different response. A run is capped at 1,200 nodes and 12 plies; a quiet root move also spends 1,000 nodes checking the opponent's VCT, while a move that already creates a four or live three skips that check because the opponent must answer it first.
 
 ## 项目结构 | Project Structure
 
@@ -171,6 +171,7 @@ VCF covers continuous fours only, while many kills are "live three → four → 
 | `bench/tactics.mjs` | 战术通过率基准 / Scored tactical benchmark |
 | `bench/match.mjs` | 配置对比基准（裁判模式 / 对局模式） / Profile comparison (judge / play) |
 | `bench/positions.mjs` | 确定性局面生成器 / Deterministic position generator |
+| `bench/records.mjs` | 对战记录回放与回归 / Record replay and regression |
 | `.gitignore` | 忽略本机启动脚本 / Excludes the local launcher |
 
 ## 测试 | Tests
@@ -219,6 +220,16 @@ node bench/tactics.mjs            # 31 条用例，约 5 s
 node bench/tactics.mjs --verbose  # 逐条列出
 ```
 
+`bench/records.mjs` 重放导出的对战记录，用当前引擎重新给 AI 的每一手打分，专门守一个回归：根着分数被夹到 ±`WIN_SCORE / 2` 的假分。表格同时列出记录着法是否送对手 VCF，作诊断用。记录是本地数据（见 `.gitignore`），bench 会扫描 `records/` 和仓库根目录的 `gomoku-*.json`：
+
+```powershell
+node bench/records.mjs                    # 记录里每一手 AI 决策
+node bench/records.mjs --plies 16,18,20   # 只看关键手，几秒钟
+node bench/records.mjs --depth 10 --intensity 100 --verbose
+```
+
+`bench/records.mjs` replays exported records and re-scores the AI's decisions with the current engine. It guards one regression: a root score sitting on the ±`WIN_SCORE / 2` clamp. The table also reports whether the recorded move left the opponent a VCF, which is diagnostic. Records are local data (see `.gitignore`); the bench scans `records/` and `gomoku-*.json` in the repository root.
+
 `bench/match.mjs` 在相同局面上用同一套更深搜索给两个配置的选点打分，报告平均损失、中位数、命中参考最佳的比例和"大漏着"次数：
 
 `bench/match.mjs` scores two profiles' moves on the same positions with one shared, deeper reference search:
@@ -228,8 +239,14 @@ node bench/match.mjs                                  # 随机中盘，参考深
 node bench/match.mjs --positions 12 --ref-depth 10    # 更稳的样本
 node bench/match.mjs --tactical                       # 只取需要多步冲四取胜的局面
 node bench/match.mjs --a depth=10,vcf=1,name=hard --b depth=6,vcf=1,name=normal
+node bench/match.mjs --a "depth=10,engine=bench/variants/x.js" --b "depth=10"  # 引擎 A/B
+node bench/match.mjs --a "depth=10,intensity=100" --b "depth=10,intensity=0"  # 棋风 A/B
 node bench/match.mjs --mode play                      # 直接对局（交换执黑），仅作参考
 ```
+
+profile 支持 `depth=`、`roots=`、`vcf=`、`engine=`、`intensity=`。`engine=` 可以指向 `bench/variants/` 下的实验副本（该目录被 git 忽略）；参考搜索始终用仓库引擎，因此两组配置的分差可比。若要比较两个都不同于仓库引擎的变体，用 `--ref-engine` 指向一个固定的第三方副本，避免“谁正好是参考引擎谁占便宜”。比较棋风时用 `--ref-intensity` 把参考放在中立档（例如 0 vs 100 用 50），否则参考会天然偏向其中一边。
+
+Profile fields are `depth=`, `roots=`, `vcf=`, `engine=`, and `intensity=`. `engine=` may point at an experiment under `bench/variants/` (git-ignored); the reference search always uses the repository engine, so the two profiles are scored by the same yardstick. When comparing two variants that both differ from the repository engine, point `--ref-engine` at a fixed third copy so neither candidate is the yardstick itself. For style comparisons, use `--ref-intensity` to put the reference on a neutral setting (50 for 0 vs 100), otherwise the reference favours one side by construction.
 
 判读须知：
 
