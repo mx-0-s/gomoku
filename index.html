@@ -79,6 +79,14 @@
                         </div>
                     </div>
                     <p class="mode-description" id="styleDescription">均衡：对手威胁权重更高，优先防守。</p>
+                    <label class="toggle-option" for="levelThreeExpansion">
+                        <input type="checkbox" id="levelThreeExpansion" checked>
+                        <span class="toggle-track" aria-hidden="true"></span>
+                        <span class="toggle-copy">
+                            <strong>候选扩展</strong>
+                            <small>开启：多保留 level-3 候选（新版）</small>
+                        </span>
+                    </label>
                     <div class="parallel-indicator"><span class="parallel-icon" aria-hidden="true">⇉</span><span id="parallelText">并行引擎启动中</span></div>
                 </section>
 
@@ -100,7 +108,11 @@
             <span class="result-stone" id="resultStone" aria-hidden="true"></span>
             <h2 id="winnerText">黑棋获胜</h2>
             <p id="winMessage">精彩的一局。</p>
-            <button class="action-button action-primary" id="newGameBtn" type="button">开始新对局 <span class="button-symbol" aria-hidden="true">→</span></button>
+            <p class="result-note" id="exportStatus" role="status"></p>
+            <div class="result-actions">
+                <button class="action-button action-secondary" id="exportRecordBtn" type="button"><span class="button-symbol" aria-hidden="true">↓</span>导出记录</button>
+                <button class="action-button action-primary" id="newGameBtn" type="button">开始新对局 <span class="button-symbol" aria-hidden="true">→</span></button>
+            </div>
         </div>
     </div>
 

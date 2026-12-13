@@ -14,21 +14,29 @@ Python 3 is required. From the project directory, run:
 python -m http.server 8000
 ```
 
-浏览器打开 <http://localhost:8000/>。建议通过本地 HTTP 启动，以启用 Web Worker 并行计算。仓库忽略 `start.bat`，因此克隆后请使用上面的命令。
+浏览器打开 <http://localhost:8000/>。仓库不包含 `serve.py`（它和 `start.bat` 一样被 `.gitignore` 忽略）；如果本地保留了可选的记录服务器，可用 `python serve.py 8000`，对局结束后点“导出记录”会直接写入 `records/`。用普通静态服务器时游戏照常运行，但浏览器无法静默写本地目录，导出会下载 JSON。直接 `file://` 打开会失去 Worker 并行，只剩单线程回退。
 
-Open <http://localhost:8000/> in a browser. Use the local HTTP server to enable Web Worker parallelism. `start.bat` is intentionally ignored, so use the command above after cloning.
+Open <http://localhost:8000/> in a browser. The repository does not ship `serve.py` (it is git-ignored like `start.bat`); if you keep the optional local record server, run `python serve.py 8000` and the post-game **Export record** button writes straight into `records/`. With a plain static server the game still works, but export falls back to downloading the JSON. Opening via `file://` loses Worker parallelism and the weaker single-threaded mode takes over.
 
 ## 对局操作 | Game Controls
 
 - 对局模式可选择“你执黑”“你执白”或“自对弈演示”。自对弈中黑白双方都由 AI 自动行棋，固定使用标准 D10，并分别用“黑方棋风 / 白方棋风”两根滑杆独立控制进攻强度。
 - 点击棋盘交叉点落子；支持重新开始、悔棋、计时、步数统计和胜负提示。
 - “思考速度”可选标准 D10 或深度 D12（快速 D8 已移除），自对弈模式固定为标准 D10；“进攻强度”是一根 0%–100% 的滑杆，0% 为均衡、100% 为强攻。默认标准档，并记住上次选择。
+- 新增“候选扩展”复选框：开启时搜索在根着前两层额外保留 level-3 候选（新版行为）；关闭则回到旧版 4 候选。只影响并行搜索，默认开启，记在 `gomoku-level3`。
 - 落子前悬停会显示半透明预览；`R` 重新开始、`U` 悔棋；AI 完成后状态栏显示深度、根着数、节点数和耗时。
+- 对局结束后，结算弹窗里有“导出记录”：本地有可选的 `serve.py` 时直接写入 `records/gomoku-*.json`；普通静态服务器则下载文件。
+- 导出的记录还会带上搜索细节：`settings.searchDepth / roots / levelThreeExpansion / vcf / vct`，每手的 `source`（`human / center / book / win / block / vcf / vct / search / fallback`），AI 搜索手的 `search`（`score / depth / roots / nodes / totalNodes / cutoffs / ms / rank / ties / rootScores`，VCF/VCT 另带 `line`），以及 `result.line` 的获胜连线；`search.score` 仍是白方视角。字段为增量添加，旧记录仍可回放。
+- `search.rootScores` 的顺序与 `rank` 一致：白方降序、黑方升序；里面的 `score` 也仍是白方视角。
 
 - Choose **you play Black**, **you play White**, or **self-play demo**. In self-play both colours move automatically with the standard D10 AI, and separate **Black style / White style** sliders control each side's attack intensity.
 - Click an intersection to place a stone. Restart, undo, timer, move count, and win/draw feedback are supported.
 - **Speed** offers Standard D10 or Deep D12 (Fast D8 was removed); self-play is always Standard D10. **Attack intensity** is a 0%–100% slider (0% balanced, 100% all-out attack). The default is Standard, and the last choice is remembered.
+- A new **Candidate expansion** checkbox keeps level-3 moves near the root (the new behaviour); clearing it restores the old four-candidate search. It only affects parallel search, defaults to on, and is stored as `gomoku-level3`.
 - Hovering shows a translucent placement preview; `R` restarts and `U` undoes; after the AI moves, the status bar shows depth, root count, nodes and elapsed time.
+- After the game ends, the result dialog offers **Export record**: with the optional local `serve.py` it writes `records/gomoku-*.json` directly; with a plain static server it downloads the file.
+- Exported records also carry search detail: `settings.searchDepth / roots / levelThreeExpansion / vcf / vct`, a per-move `source` (`human / center / book / win / block / vcf / vct / search / fallback`), an AI search move's `search` object (`score / depth / roots / nodes / totalNodes / cutoffs / ms / rank / ties / rootScores`, plus `line` for VCF/VCT), and the winning line in `result.line`; `search.score` stays from White's point of view. The fields are additive, so older records still replay.
+- `search.rootScores` follows the same order as `rank`: White descending, Black ascending; its `score` values also stay from White's point of view.
 
 ## 评估函数与极大极小搜索 | Evaluation and Minimax
 
@@ -117,7 +125,9 @@ The application offers two fixed depths; the root move also counts as one ply:
 
 The engine still keeps `searchDepthForMoves` ("8 plies up to move 20, 10 after") only as a legacy API and unit test; the app, benchmarks and single-threaded fallback no longer use it. Root moves with identical scores are still picked at random, otherwise every game replays the same line.
 
-白方节点最大化局面分，黑方节点最小化局面分。每层只考虑靠近已有棋子的候选点。候选生成是威胁优先的：能让己方成五的着点只搜索它自己，对手的成五点只搜索挡点；任何能造出成五点的着法（连四、冲四、跳四）、双四/四三/双活三这类 4 级必胜形，以及对手的 4 级威胁点，无论评分排名第几都一定进入候选；其余候选按棋形分排序补足到前 4 个，因此分支数通常仍是 4，最多 6。叶节点用「己方前三威胁加权 + 4 级点奖励 − 对手同项」评估，两侧分别只按自己的棋形计算，互不掺入，且对双方严格零和；结果被夹在 ±`WIN_SCORE / 2` 之内，保证任何静态局面都不会超过真实的连五分。
+白方节点最大化局面分，黑方节点最小化局面分。每层只考虑靠近已有棋子的候选点。候选生成是威胁优先的：能让己方成五的着点只搜索它自己，对手的成五点只搜索挡点；任何能造出成五点的着法（连四、冲四、跳四）、双四/四三/双活三这类 4 级必胜形，以及对手的 4 级威胁点，无论评分排名第几都一定进入候选；根着前两层还会额外保留双方的 level-3 着法，用来看见“安静准备手 → 下一手 VCF”；其余候选按棋形分排序补足到前 4 个，因此分支数通常仍是 4，最多 6。叶节点用「己方前三威胁加权 + 4 级点奖励 − 对手同项」评估，两侧分别只按自己的棋形计算，互不掺入，且对双方严格零和；结果被夹在 ±`WIN_SCORE / 2` 之内，保证任何静态局面都不会超过真实的连五分。
+
+The first two plies also keep level-3 moves for both sides, so a quiet setup that becomes a VCF on the next move is not pruned; the branch is still usually four and at most six.
 
 只要叶节点的评估绝对值达到「冲四」量级（10,000，即棋盘上已经出现三级以上棋形），就进入**静止搜索**：先处理成五威胁——轮走方能成五直接判胜，对手只有一个成五点就必须挡掉（最多延伸 4 手），有两个成五点则判负；没有成五威胁时再看「四」这一层，只在对手的造四点、以及自己的造四点里各挑一到两个，各补一手，并把因此产生的成五点按对手的被迫挡点补上，再静态评估取最优。四这一层只做一层：递归版本实测要贵约 8 倍，而在没有时间预算的前提下付不起。缺了“先挡成五点”这一步，未挡的成五点会让静态评估夹到 ±`WIN_SCORE / 2`，这个假分会一路传到根节点。
 
@@ -172,7 +182,9 @@ VCF covers continuous fours only, while many kills are "live three → four → 
 | `bench/match.mjs` | 配置对比基准（裁判模式 / 对局模式） / Profile comparison (judge / play) |
 | `bench/positions.mjs` | 确定性局面生成器 / Deterministic position generator |
 | `bench/records.mjs` | 对战记录回放与回归 / Record replay and regression |
-| `.gitignore` | 忽略本机启动脚本 / Excludes the local launcher |
+| `serve.py`（本地可选，git 忽略） | 本地静态服务器 + 记录写入端点 / Local-only record server (git-ignored) |
+| `records/` | 本地对局记录（git 忽略） / Local game records (git-ignored) |
+| `.gitignore` | 忽略本机启动脚本、记录服务器与记录 / Excludes the local launcher, record server and records |
 
 ## 测试 | Tests
 
@@ -192,6 +204,10 @@ A single file can also be run on its own:
 node test/gomoku-engine.test.mjs
 node test/gomoku-tactics.test.mjs
 ```
+
+`31/31` 是回归门槛，不是棋力评分；手动 hard tier 和 mutation 检查见下面的“基准测试”。
+
+`31/31` is a regression gate, not a strength score; see Benchmarks for the manual hard tier and mutation check.
 
 自对弈评估用 `test/selfplay.mjs`。`node --test` 会递归执行 `test/` 下的所有 `.mjs`，所以模板检测 `NODE_TEST_CONTEXT` / `execArgv`，在测试 runner 中跳过 `main()`；只有直接运行才会真正对局：
 
@@ -220,7 +236,16 @@ node bench/tactics.mjs            # 31 条用例，约 5 s
 node bench/tactics.mjs --verbose  # 逐条列出
 ```
 
-`bench/records.mjs` 重放导出的对战记录，用当前引擎重新给 AI 的每一手打分，专门守一个回归：根着分数被夹到 ±`WIN_SCORE / 2` 的假分。表格同时列出记录着法是否送对手 VCF，作诊断用。记录是本地数据（见 `.gitignore`），bench 会扫描 `records/` 和仓库根目录的 `gomoku-*.json`：
+`bench/tactics-hard.mjs` 是手动强度层，取自两条真实记录的关键局面，应保持 8/8；它守住的是“quiet setup 不被 4 候选裁掉”的回归。`bench/mutations.mjs` 用运行时生成的破坏版引擎检查 31 条是否真的覆盖对应子系统，已知缺口会列出来。两者都不进入 `node --test`：
+
+`bench/tactics-hard.mjs` is a manual hard tier built from two real records and should stay at 8/8; it guards the quiet-setup candidate expansion. `bench/mutations.mjs` runs deliberately broken engines to check whether the 31 cases really cover each subsystem, and reports known gaps. Neither runs under `node --test`:
+
+```powershell
+node bench/tactics-hard.mjs --verbose
+node bench/mutations.mjs
+```
+
+`bench/records.mjs` 重放导出的对战记录，用当前引擎重新给 AI 的每一手打分，专门守一个回归：根着分数被夹到 ±`WIN_SCORE / 2` 的假分。表格同时列出记录着法是否送对手 VCF，作诊断用。回放时会应用记录里的 `levelThreeExpansion`（旧记录缺省按开启）。记录是本地数据（见 `.gitignore`），bench 会扫描 `records/` 和仓库根目录的 `gomoku-*.json`：
 
 ```powershell
 node bench/records.mjs                    # 记录里每一手 AI 决策
@@ -228,7 +253,7 @@ node bench/records.mjs --plies 16,18,20   # 只看关键手，几秒钟
 node bench/records.mjs --depth 10 --intensity 100 --verbose
 ```
 
-`bench/records.mjs` replays exported records and re-scores the AI's decisions with the current engine. It guards one regression: a root score sitting on the ±`WIN_SCORE / 2` clamp. The table also reports whether the recorded move left the opponent a VCF, which is diagnostic. Records are local data (see `.gitignore`); the bench scans `records/` and `gomoku-*.json` in the repository root.
+`bench/records.mjs` replays exported records and re-scores the AI's decisions with the current engine. It guards one regression: a root score sitting on the ±`WIN_SCORE / 2` clamp. The table also reports whether the recorded move left the opponent a VCF, which is diagnostic. Replay applies the recorded `levelThreeExpansion` (older records default to on). Records are local data (see `.gitignore`); the bench scans `records/` and `gomoku-*.json` in the repository root.
 
 `bench/match.mjs` 在相同局面上用同一套更深搜索给两个配置的选点打分，报告平均损失、中位数、命中参考最佳的比例和"大漏着"次数：
 

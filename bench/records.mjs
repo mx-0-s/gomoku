@@ -116,7 +116,16 @@ function intensityFor(record, colour) {
 
 function depthFor(record) {
     if (options.depth !== null) return options.depth;
-    return record.settings && record.settings.speed === 'fast' ? 8 : 10;
+    const speed = record.settings && record.settings.speed;
+    if (speed === 'fast') return 8;
+    if (speed === 'deep') return 12;
+    return 10;
+}
+
+// Older records predate the switch; replay them with the current default (on).
+function levelThreeFor(record) {
+    const value = record.settings && record.settings.levelThreeExpansion;
+    return value !== false;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -182,11 +191,14 @@ for (const { file, data } of records) {
     const depth = depthFor(data);
     const colours = aiColours(data);
     const name = path.basename(file);
-    console.log(`\n${name}  (${data.mode || 'unknown'}, depth ${depth}, ` +
+    console.log(`\n${name}  (${data.mode || 'unknown'}, depth ${depth}, level3 ${levelThreeFor(data) ? 'on' : 'off'}, ` +
         `black ${data.players ? data.players.black : '?'}, white ${data.players ? data.players.white : '?'})`);
     if (colours.length === 0) {
         console.log('  no AI side in this record, skipped');
         continue;
+    }
+    if (typeof engine.setLevelThreeExpansion === 'function') {
+        engine.setLevelThreeExpansion(levelThreeFor(data));
     }
     if (data.result) console.log(`  result: ${data.result.status}${data.result.winner ? ' / ' + data.result.winner : ''}`);
 

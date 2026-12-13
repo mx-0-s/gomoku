@@ -75,6 +75,11 @@
     // until a stronger harness shows a difference.
     const SEARCH_BRANCH_LIMIT = 4;
     const MAX_FORCED_MOVES = 6;
+    // Near the root, also keep level-3 moves for both sides. A quiet three that becomes a
+    // VCF next move often ranks 5-7 and is otherwise pruned by the four-candidate cap.
+    // Two plies is enough: the setup and its immediate reply, while deeper nodes keep the
+    // cheaper four-candidate branch.
+    const LEVEL_THREE_PLIES = 2;
     const VCF_MAX_DEPTH = 20;
     const VCF_MAX_NODES = 2000;
     const VCT_MAX_DEPTH = 12;
@@ -127,6 +132,12 @@
     };
     let activeIntensity = 0;
     let activeStyle = STYLE_PRESETS.balanced;
+    // The level-3 expansion depends on the root depth, so a table filled at one depth must
+    // not be reused at another. Style changes clear it separately in setAttackIntensity.
+    let lastSearchDepth = -1;
+    // UI switch: true keeps the level-3 candidates near the root (new behaviour), false
+    // restores the old four-candidate search.
+    let levelThreeExpansion = true;
 
     function setAttackIntensity(value) {
         const intensity = Math.max(0, Math.min(1, Number(value) || 0));
@@ -143,6 +154,13 @@
 
     function setStyle(name) {
         setAttackIntensity(name === 'attack' ? 1 : 0);
+    }
+
+    function setLevelThreeExpansion(enabled) {
+        const next = enabled !== false;
+        if (next === levelThreeExpansion) return;
+        levelThreeExpansion = next;
+        ttFlag.fill(0);
     }
 
     const POSITION_SCORE = [
@@ -468,8 +486,9 @@
     // move that answers an opponent's five or four can never fall outside the candidate set —
     // which is what a plain top-N cut silently does. Level 4 also covers blocking an opponent
     // open three: that point is where they would make an open four, which is a forced win.
-    function getSearchMoves(board, player, limit = SEARCH_BRANCH_LIMIT) {
+    function getSearchMoves(board, player, limit = SEARCH_BRANCH_LIMIT, options = {}) {
         const opponent = player === 1 ? 2 : 1;
+        const expandLevelThree = options.expandLevelThree === true;
         const points = [];
         for (const move of listCandidateMoves(board)) {
             const own = analyzePlacement(board, move.row, move.col, player);
@@ -501,6 +520,7 @@
             point.ownLevel >= 4
             || point.ownFivePoints >= 1
             || point.threatLevel >= 4
+            || (expandLevelThree && point.ownLevel === 3)
         );
         const selected = forced.slice(0, MAX_FORCED_MOVES);
         const seen = new Set(selected.map(point => point.row * SIZE + point.col));
@@ -1028,7 +1048,10 @@
             return { score };
         }
 
-        let moves = getSearchMoves(board, player, SEARCH_BRANCH_LIMIT);
+        // Expand both sides' level-3 moves only in the top plies. This keeps the branch
+        // count closer to 4 deeper in the tree while still seeing the quiet setup.
+        const expandLevelThree = levelThreeExpansion && depth > context.shallowDepth - LEVEL_THREE_PLIES;
+        let moves = getSearchMoves(board, player, SEARCH_BRANCH_LIMIT, { expandLevelThree });
         if (moves.length === 0) return { score: leafScore(board, player, ply) };
         if (ttBest >= 0) {
             const index = moves.findIndex(move => move.row * SIZE + move.col === ttBest);
@@ -1086,10 +1109,14 @@
     }
 
     function searchRootMove(board, move, player, depth) {
+        if (depth !== lastSearchDepth) {
+            ttFlag.fill(0);
+            lastSearchDepth = depth;
+        }
         const rootAnalysis = analyzePlacement(board, move.row, move.col, player);
         const searchBoard = cloneBoard(board);
         searchBoard[move.row][move.col] = player;
-        const context = { nodes: 0, cutoffs: 0 };
+        const context = { nodes: 0, cutoffs: 0, shallowDepth: depth - 1 };
         const opponent = player === 1 ? 2 : 1;
         const baseKey = positionKey(board);
         const moveIndex = (move.row * SIZE + move.col) * 2 + (player - 1);
@@ -1171,7 +1198,5 @@
         return moves[0] ? { row: moves[0].row, col: moves[0].col } : null;
     }
 
-    return { SIZE, WIN_SCORE, setStyle, setAttackIntensity, createBoard, cloneBoard, checkWin, evaluatePattern, scoreMove, evaluateBoard, bestThreat, listEmptyPoints, listCandidateMoves, getSearchMoves, findOpeningMove, findImmediateMove, fivePointsThrough, findVcfWin, findVctWin, openThreeDefensePoints, resolveThreats, fourThreatPoints, chooseEvaluationMove, searchDepthForMoves, searchRootMove };
+    return { SIZE, WIN_SCORE, setStyle, setAttackIntensity, setLevelThreeExpansion, createBoard, cloneBoard, checkWin, evaluatePattern, scoreMove, evaluateBoard, bestThreat, listEmptyPoints, listCandidateMoves, getSearchMoves, findOpeningMove, findImmediateMove, fivePointsThrough, findVcfWin, findVctWin, openThreeDefensePoints, resolveThreats, fourThreatPoints, chooseEvaluationMove, searchDepthForMoves, searchRootMove };
 });
-
-

@@ -22,6 +22,11 @@ document.addEventListener('DOMContentLoaded', () => {
     let startedAt = Date.now();
     let timerId = null;
     let analysisId = 0;
+    let gameResult = null;
+    let gameEndedAt = null;
+    // Set by the ping below: only serve.py accepts POST /api/records. A plain static server
+    // (python -m http.server, file://) falls back to a normal JSON download.
+    let recordServer = false;
     let boardMetrics = { size: 0, margin: 0, cell: 0 };
     let hoverPoint = null;
     let lastSearchMeta = null;
@@ -62,6 +67,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Self-play keeps one style per colour. Both sides are AI and both search at D10.
     let blackIntensity = Math.max(0, Math.min(100, Number(readPreference('gomoku-selfplay-black', '0')) || 0));
     let whiteIntensity = Math.max(0, Math.min(100, Number(readPreference('gomoku-selfplay-white', '0')) || 0));
+    // New search keeps level-3 candidates near the root. The checkbox restores the old
+    // four-candidate search for a direct feel comparison; it only affects parallel search.
+    let levelThreeExpansion = readPreference('gomoku-level3', '1') !== '0';
 
     function isHumanPlayer(player) {
         return !selfPlay && player === HUMAN;
@@ -104,13 +112,20 @@ document.addEventListener('DOMContentLoaded', () => {
     const blackIntensityOutput = document.getElementById('blackIntensityValue');
     const whiteIntensitySlider = document.getElementById('whiteIntensity');
     const whiteIntensityOutput = document.getElementById('whiteIntensityValue');
+    const levelThreeToggle = document.getElementById('levelThreeExpansion');
     const undoButton = document.getElementById('undoBtn');
     const winModal = document.getElementById('winModal');
     const winnerText = document.getElementById('winnerText');
     const winMessage = document.getElementById('winMessage');
     const resultStone = document.getElementById('resultStone');
+    const exportRecordBtn = document.getElementById('exportRecordBtn');
+    const exportStatus = document.getElementById('exportStatus');
     let workerPool = null;
     let taskSequence = 0;
+
+    fetch('/api/records/ping')
+        .then(response => { recordServer = response.ok; })
+        .catch(() => { recordServer = false; });
 
     function createWorkerPool(size) {
         const workers = [];
@@ -389,6 +404,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (blackIntensityOutput) blackIntensityOutput.textContent = `${blackIntensity}%`;
         if (whiteIntensitySlider) whiteIntensitySlider.value = String(whiteIntensity);
         if (whiteIntensityOutput) whiteIntensityOutput.textContent = `${whiteIntensity}%`;
+        if (levelThreeToggle) levelThreeToggle.checked = levelThreeExpansion;
         singleIntensityControl?.classList.toggle('is-hidden', selfPlay);
         selfplayIntensities?.classList.toggle('is-hidden', !selfPlay);
         styleDescription.textContent = selfPlay
@@ -457,6 +473,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // the engine's active weights before scoring and sends that same intensity to every
         // worker task.
         GomokuEngine.setAttackIntensity(intensity / 100);
+        GomokuEngine.setLevelThreeExpansion(levelThreeExpansion);
         const rankedMoves = candidates
             .map(move => ({ row: move.row, col: move.col, score: GomokuEngine.scoreMove(snapshot, move.row, move.col, player) }))
             .sort((a, b) => b.score - a.score);
@@ -482,13 +499,16 @@ document.addEventListener('DOMContentLoaded', () => {
             player,
             depth,
             intensity: intensity / 100,
+            levelThreeExpansion,
             candidates: [move]
         })));
         if (version !== analysisId) return null;
         const searchElapsed = performance.now() - searchStarted;
         const ranked = searchBatches.flatMap(batch => batch.results)
             .sort((a, b) => (player === 2 ? b.score - a.score : a.score - b.score));
-        if (!ranked.length) return rootMoves[0];
+        if (!ranked.length) {
+            return { ...rootMoves[0], source: 'search', depth, roots: rootMoves.length };
+        }
         lastSearchMeta = {
             depth,
             roots: rootMoves.length,
@@ -499,32 +519,53 @@ document.addEventListener('DOMContentLoaded', () => {
         // is picked at random. Without this the AI replays the same game down to the move and
         // a single losing line repeats forever.
         const bestMoves = ranked.filter(result => result.score === ranked[0].score);
-        return bestMoves[Math.floor(Math.random() * bestMoves.length)];
+        const chosen = bestMoves[Math.floor(Math.random() * bestMoves.length)];
+        const rank = ranked.findIndex(result => result.row === chosen.row && result.col === chosen.col) + 1;
+        return {
+            row: chosen.row,
+            col: chosen.col,
+            source: 'search',
+            score: chosen.score,
+            depth: chosen.depth ?? depth,
+            roots: rootMoves.length,
+            nodes: chosen.nodes,
+            totalNodes: lastSearchMeta.nodes,
+            cutoffs: chosen.cutoffs,
+            ms: searchElapsed,
+            rank,
+            ties: bestMoves.length,
+            rootScores: ranked.map(result => ({
+                row: result.row,
+                col: result.col,
+                score: result.score
+            }))
+        };
     }
 
     async function fallbackMove(snapshot, player) {
         parallelText.textContent = 'Worker 不可用 · 单线程回退';
-        return chooseEvaluationMove(snapshot, player);
+        const move = chooseEvaluationMove(snapshot, player);
+        return move ? { ...move, source: 'fallback' } : null;
     }
 
     async function chooseAiMove(version, player) {
         const opponent = player === 1 ? 2 : 1;
         const snapshot = cloneBoard(board);
         // The Black AI opens at the centre; searching an empty board is pure waste.
-        if (player === 1 && history.length === 0) return { row: 7, col: 7 };
+        if (player === 1 && history.length === 0) return { row: 7, col: 7, source: 'center' };
         // Only the Black third move is booked (Kagetsu/Ugetsu); later moves search normally.
         const opening = findOpeningMove(snapshot, player);
-        if (opening) return opening;
+        if (opening) return { ...opening, source: 'book' };
         const win = findImmediateMove(snapshot, player);
-        if (win) return win;
+        if (win) return { ...win, source: 'win' };
         const block = findImmediateMove(snapshot, opponent);
-        if (block) return block;
+        if (block) return { ...block, source: 'block' };
         // Continuous-four and continuous-threat wins are proofs, so they are played
         // without asking the search.
         const vcf = findVcfWin(snapshot, player);
-        if (vcf) return vcf.move;
+        if (vcf) return { ...vcf.move, source: 'vcf', line: vcf.line, nodes: vcf.nodes };
         const vct = findVctWin(snapshot, player);
-        if (vct) return vct.move;
+        if (vct) return { ...vct.move, source: 'vct', line: vct.line, nodes: vct.nodes };
         const candidates = listEmptyPoints(snapshot);
         if (typeof Worker === 'undefined') return fallbackMove(snapshot, player);
         return evaluateInParallel(snapshot, candidates, version, player, intensityFor(player));
@@ -539,6 +580,7 @@ document.addEventListener('DOMContentLoaded', () => {
         searchStatus.textContent = `MINIMAX · D${searchDepth()} · 分析中`;
         updateStatus();
         GomokuEngine.setAttackIntensity(intensityFor(player) / 100);
+        GomokuEngine.setLevelThreeExpansion(levelThreeExpansion);
         const version = analysisId;
         let move = null;
         try {
@@ -554,15 +596,35 @@ document.addEventListener('DOMContentLoaded', () => {
         if (version !== analysisId) return;
         thinking = false;
         searchStatus.textContent = searchMetaText();
-        if (move && gameActive && currentPlayer === player) makeMove(move.row, move.col, player);
+        if (move && gameActive && currentPlayer === player) makeMove(move.row, move.col, player, move);
         else updateStatus();
     }
 
-    function makeMove(row, col, player) {
+    function makeMove(row, col, player, meta = null) {
         if (!gameActive || board[row][col] !== 0 || (isHumanPlayer(player) && thinking)) return false;
         hoverPoint = null;
         board[row][col] = player;
         const move = { row, col, player };
+        if (meta && meta.source) move.source = meta.source;
+        if (meta) {
+            const search = {};
+            for (const key of ['score', 'depth', 'roots', 'nodes', 'totalNodes', 'cutoffs', 'ms', 'rank', 'ties']) {
+                if (typeof meta[key] === 'number') search[key] = meta[key];
+            }
+            if (Array.isArray(meta.line)) {
+                search.line = meta.line.map(point => ({ row: point.row, col: point.col }));
+            }
+            if (Array.isArray(meta.rootScores)) {
+                search.rootScores = meta.rootScores.map(result => ({
+                    row: result.row,
+                    col: result.col,
+                    score: result.score
+                }));
+            }
+            if (Object.keys(search).length) move.search = search;
+        } else if (isHumanPlayer(player)) {
+            move.source = 'human';
+        }
         history.push(move);
         lastMove = move;
         winningLine = checkWin(board, row, col, player);
@@ -572,6 +634,8 @@ document.addEventListener('DOMContentLoaded', () => {
             gameActive = false;
             clearInterval(timerId);
             syncElapsed();
+            gameEndedAt = new Date();
+            gameResult = { status: 'win', winner: player === 1 ? 'black' : 'white' };
             statusText.textContent = player === 1 ? '黑棋获胜' : '白棋获胜';
             winnerText.textContent = player === 1 ? '黑棋获胜' : '白棋获胜';
             winMessage.textContent = selfPlay
@@ -583,6 +647,8 @@ document.addEventListener('DOMContentLoaded', () => {
             gameActive = false;
             clearInterval(timerId);
             syncElapsed();
+            gameEndedAt = new Date();
+            gameResult = { status: 'draw', winner: null };
             statusText.textContent = '棋盘已满 · 平局';
             resultStone.classList.remove('is-white');
             winModal.classList.remove('is-hidden');
@@ -608,6 +674,10 @@ document.addEventListener('DOMContentLoaded', () => {
         winningLine = null;
         hoverPoint = null;
         lastSearchMeta = null;
+        gameResult = null;
+        gameEndedAt = null;
+        if (exportStatus) exportStatus.textContent = '';
+        if (exportRecordBtn) exportRecordBtn.disabled = false;
         elapsedSeconds = 0;
         gameTime.textContent = '00:00';
         statusText.textContent = '黑方先行';
@@ -618,6 +688,100 @@ document.addEventListener('DOMContentLoaded', () => {
         updateStatus();
         startTimer();
         if (isAiPlayer(currentPlayer)) setTimeout(aiMove, 80);
+    }
+
+    // Exported records use the schema bench/records.mjs replays: settings, the winning line,
+    // and per-move source/search telemetry (score, depth, roots, nodes, timing, rank).
+    function buildGameRecord() {
+        const endedAt = gameEndedAt || new Date();
+        return {
+            format: 'gomoku-game-record',
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            startedAt: new Date(startedAt).toISOString(),
+            endedAt: endedAt.toISOString(),
+            durationSeconds: Math.max(0, Math.round((endedAt.getTime() - startedAt) / 1000)),
+            boardSize: SIZE,
+            mode: selfPlay ? 'self-play' : 'human-vs-ai',
+            players: {
+                black: selfPlay ? 'AI' : (HUMAN === 1 ? 'human' : 'AI'),
+                white: selfPlay ? 'AI' : (HUMAN === 2 ? 'human' : 'AI')
+            },
+            settings: {
+                // Self-play is always Standard D10, whatever the single-player tier says.
+                speed: selfPlay ? 'standard' : speedMode,
+                attackIntensity: selfPlay ? null : attackIntensity,
+                blackIntensity: selfPlay ? blackIntensity : null,
+                whiteIntensity: selfPlay ? whiteIntensity : null,
+                searchDepth: selfPlay ? 10 : (speedMode === 'deep' ? 12 : 10),
+                roots: ROOT_LIMIT,
+                levelThreeExpansion,
+                vcf: true,
+                vct: true
+            },
+            result: gameResult
+                ? {
+                    ...gameResult,
+                    line: winningLine
+                        ? winningLine.map(point => ({ row: point.row, col: point.col }))
+                        : null
+                }
+                : { status: 'unknown', winner: null, line: null },
+            moves: history.map((move, index) => {
+                const entry = {
+                    ply: index + 1,
+                    color: move.player === 1 ? 'black' : 'white',
+                    row: move.row,
+                    col: move.col
+                };
+                if (move.source) entry.source = move.source;
+                if (move.search) entry.search = move.search;
+                return entry;
+            })
+        };
+    }
+
+    function downloadRecord(record, filename) {
+        const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+    }
+
+    async function exportGameRecord() {
+        if (gameActive || history.length === 0 || !gameResult || !exportRecordBtn) return;
+        const record = buildGameRecord();
+        const filename = `gomoku-${record.exportedAt.replace(/[:.]/g, '-')}.json`;
+        exportRecordBtn.disabled = true;
+        exportStatus.textContent = '正在保存…';
+        try {
+            if (recordServer) {
+                const response = await fetch('/api/records', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ filename, record })
+                });
+                if (response.ok) {
+                    const data = await response.json();
+                    exportStatus.textContent = `已保存到 ${data.file}`;
+                    return;
+                }
+            }
+            downloadRecord(record, filename);
+            exportStatus.textContent = recordServer
+                ? `服务器拒绝保存，已下载 ${filename}`
+                : `已下载 ${filename}（用 python serve.py 启动可直接写入 records/）`;
+        } catch (error) {
+            downloadRecord(record, filename);
+            exportStatus.textContent = `保存失败，已下载 ${filename}`;
+        } finally {
+            exportRecordBtn.disabled = false;
+        }
     }
 
     function undoMove() {
@@ -673,6 +837,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('restartBtn').addEventListener('click', resetGame);
     document.getElementById('newGameBtn').addEventListener('click', resetGame);
+    if (exportRecordBtn) exportRecordBtn.addEventListener('click', exportGameRecord);
     undoButton.addEventListener('click', undoMove);
     document.querySelector('.wordmark').addEventListener('click', event => {
         if (gameActive && history.length > 0 && !window.confirm('当前对局尚未结束，确定要离开吗？')) {
@@ -733,6 +898,13 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         whiteIntensitySlider.addEventListener('change', () => {
             writePreference('gomoku-selfplay-white', String(whiteIntensity));
+        });
+    }
+    if (levelThreeToggle) {
+        levelThreeToggle.addEventListener('change', event => {
+            levelThreeExpansion = event.target.checked;
+            writePreference('gomoku-level3', levelThreeExpansion ? '1' : '0');
+            GomokuEngine.setLevelThreeExpansion(levelThreeExpansion);
         });
     }
     if ('ResizeObserver' in window) new ResizeObserver(updateCanvasSize).observe(canvas);

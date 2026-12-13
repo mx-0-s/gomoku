@@ -1,6 +1,9 @@
 # Local launcher is intentionally not part of the archived project.
 /start.bat
 
+# Local record server (same as start.bat): optional, not part of the archived project.
+/serve.py
+
 # Experimental speed engine (manual A/B only, not loaded by the app).
 /bench/variants/
 

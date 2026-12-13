@@ -287,6 +287,35 @@ h1, h2, p { margin-top: 0; }
 .intensity-control input[type="range"] { flex: 1; min-width: 0; accent-color: var(--green); }
 .intensity-control input[type="range"]:disabled { cursor: wait; opacity: 0.62; }
 .intensity-control output { min-width: 38px; color: var(--green-dark); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
+.toggle-option { display: flex; align-items: center; gap: 10px; margin: 12px 0 10px; cursor: pointer; }
+.toggle-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.toggle-track {
+    position: relative;
+    flex: 0 0 auto;
+    width: 30px;
+    height: 17px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--surface);
+    transition: background 140ms ease, border-color 140ms ease;
+}
+.toggle-track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: transform 140ms ease, background 140ms ease;
+}
+.toggle-option input:checked + .toggle-track { border-color: var(--green); background: var(--green); }
+.toggle-option input:checked + .toggle-track::after { transform: translateX(13px); background: var(--white); }
+.toggle-option input:focus-visible + .toggle-track { outline: 2px solid var(--coral); outline-offset: 2px; }
+.toggle-copy { display: flex; flex-direction: column; gap: 2px; line-height: 1.25; }
+.toggle-copy strong { color: var(--ink-soft); font-size: 11px; font-weight: 600; }
+.toggle-copy small { color: var(--muted); font-size: 10px; }
 .parallel-indicator { display: flex; align-items: center; gap: 8px; color: var(--green); font-size: 10px; letter-spacing: 0.04em; }
 .parallel-icon { font-size: 17px; line-height: 0.8; }
 
@@ -359,6 +388,8 @@ h1, h2, p { margin-top: 0; }
 .result-stone.is-white { border: 1px solid #c8c9bd; background: radial-gradient(circle at 35% 28%, #fff, #e2dfd4); }
 .result-dialog h2 { margin: 0 0 8px; font: 500 28px/1.15 Georgia, "Times New Roman", serif; letter-spacing: -0.01em; }
 .result-dialog p { margin-bottom: 24px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.result-dialog .result-note { min-height: 18px; margin: -10px 0 14px; font-size: 12px; }
+.result-actions { display: grid; gap: 10px; }
 .result-dialog .action-button { width: 100%; }
 
 .visually-hidden {
@@ -413,5 +444,4 @@ h1, h2, p { margin-top: 0; }
         transition-duration: 0.01ms !important;
     }
 }
-
 
