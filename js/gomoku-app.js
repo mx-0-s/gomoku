@@ -23,9 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let timerId = null;
     let analysisId = 0;
     let gameResult = null;
-    let gameEndedAt = null;
-    // Set by the ping below: only serve.py accepts POST /api/records. A plain static server
-    // (python -m http.server, file://) falls back to a normal JSON download.
+    // Set by the ping below: only serve.py accepts POST /api/records.
     let recordServer = false;
     let boardMetrics = { size: 0, margin: 0, cell: 0 };
     let hoverPoint = null;
@@ -124,7 +122,11 @@ document.addEventListener('DOMContentLoaded', () => {
     let taskSequence = 0;
 
     fetch('/api/records/ping')
-        .then(response => { recordServer = response.ok; })
+        .then(response => response.ok ? response.json() : null)
+        .then(data => {
+            recordServer = Boolean(data && data.ok === true);
+            if (recordServer) exportRecordBtn?.classList.remove('is-hidden');
+        })
         .catch(() => { recordServer = false; });
 
     function createWorkerPool(size) {
@@ -152,6 +154,7 @@ document.addEventListener('DOMContentLoaded', () => {
         function spawn() {
             const worker = new Worker('js/gomoku-worker.js');
             worker.current = null;
+            let failed = false;
             worker.addEventListener('message', event => {
                 const task = worker.current;
                 if (!task || event.data.id !== task.id) return;
@@ -159,17 +162,29 @@ document.addEventListener('DOMContentLoaded', () => {
                 task.resolve(event.data);
             });
             worker.addEventListener('error', event => {
+                if (failed) return;
+                failed = true;
                 const task = worker.current;
                 worker.current = null;
                 if (task) task.reject(new Error(event.message || 'Worker failed'));
                 try { worker.terminate(); } catch (error) { /* already gone */ }
                 const index = workers.indexOf(worker);
                 if (index >= 0) workers.splice(index, 1);
+                // A worker that dies while idle is still in the idle stack. Leaving it
+                // there lets a later task be posted to a terminated worker, whose promise
+                // never settles; remove it before adding the replacement.
+                const idleIndex = idle.indexOf(worker);
+                if (idleIndex >= 0) idle.splice(idleIndex, 1);
                 if (closed) return;
                 try {
                     idle.push(spawn());
                     dispatch();
-                } catch (error) { /* no replacement available */ }
+                } catch (error) {
+                    // No replacement is available. Reject every pending request instead
+                    // of leaving the app stuck in the thinking state; the AI turn then
+                    // falls back to the single-threaded engine.
+                    rejectAll(new Error('Worker pool failed'));
+                }
             });
             workers.push(worker);
             return worker;
@@ -634,7 +649,6 @@ document.addEventListener('DOMContentLoaded', () => {
             gameActive = false;
             clearInterval(timerId);
             syncElapsed();
-            gameEndedAt = new Date();
             gameResult = { status: 'win', winner: player === 1 ? 'black' : 'white' };
             statusText.textContent = player === 1 ? '黑棋获胜' : '白棋获胜';
             winnerText.textContent = player === 1 ? '黑棋获胜' : '白棋获胜';
@@ -647,7 +661,6 @@ document.addEventListener('DOMContentLoaded', () => {
             gameActive = false;
             clearInterval(timerId);
             syncElapsed();
-            gameEndedAt = new Date();
             gameResult = { status: 'draw', winner: null };
             statusText.textContent = '棋盘已满 · 平局';
             resultStone.classList.remove('is-white');
@@ -675,7 +688,6 @@ document.addEventListener('DOMContentLoaded', () => {
         hoverPoint = null;
         lastSearchMeta = null;
         gameResult = null;
-        gameEndedAt = null;
         if (exportStatus) exportStatus.textContent = '';
         if (exportRecordBtn) exportRecordBtn.disabled = false;
         elapsedSeconds = 0;
@@ -690,95 +702,52 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isAiPlayer(currentPlayer)) setTimeout(aiMove, 80);
     }
 
-    // Exported records use the schema bench/records.mjs replays: settings, the winning line,
-    // and per-move source/search telemetry (score, depth, roots, nodes, timing, rank).
+    // Keep exported records focused on game identity, outcome, and played moves.
     function buildGameRecord() {
-        const endedAt = gameEndedAt || new Date();
         return {
             format: 'gomoku-game-record',
             version: 1,
             exportedAt: new Date().toISOString(),
-            startedAt: new Date(startedAt).toISOString(),
-            endedAt: endedAt.toISOString(),
-            durationSeconds: Math.max(0, Math.round((endedAt.getTime() - startedAt) / 1000)),
             boardSize: SIZE,
-            mode: selfPlay ? 'self-play' : 'human-vs-ai',
             players: {
                 black: selfPlay ? 'AI' : (HUMAN === 1 ? 'human' : 'AI'),
                 white: selfPlay ? 'AI' : (HUMAN === 2 ? 'human' : 'AI')
             },
-            settings: {
-                // Self-play is always Standard D10, whatever the single-player tier says.
-                speed: selfPlay ? 'standard' : speedMode,
-                attackIntensity: selfPlay ? null : attackIntensity,
-                blackIntensity: selfPlay ? blackIntensity : null,
-                whiteIntensity: selfPlay ? whiteIntensity : null,
-                searchDepth: selfPlay ? 10 : (speedMode === 'deep' ? 12 : 10),
-                roots: ROOT_LIMIT,
-                levelThreeExpansion,
-                vcf: true,
-                vct: true
-            },
             result: gameResult
                 ? {
-                    ...gameResult,
-                    line: winningLine
-                        ? winningLine.map(point => ({ row: point.row, col: point.col }))
-                        : null
+                    status: gameResult.status,
+                    winner: gameResult.winner
                 }
-                : { status: 'unknown', winner: null, line: null },
-            moves: history.map((move, index) => {
-                const entry = {
-                    ply: index + 1,
-                    color: move.player === 1 ? 'black' : 'white',
-                    row: move.row,
-                    col: move.col
-                };
-                if (move.source) entry.source = move.source;
-                if (move.search) entry.search = move.search;
-                return entry;
-            })
+                : { status: 'unknown', winner: null },
+            moves: history.map((move, index) => ({
+                ply: index + 1,
+                color: move.player === 1 ? 'black' : 'white',
+                row: move.row,
+                col: move.col
+            }))
         };
     }
 
-    function downloadRecord(record, filename) {
-        const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = filename;
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        URL.revokeObjectURL(url);
-    }
-
     async function exportGameRecord() {
-        if (gameActive || history.length === 0 || !gameResult || !exportRecordBtn) return;
+        if (!recordServer || gameActive || history.length === 0 || !gameResult || !exportRecordBtn) return;
         const record = buildGameRecord();
         const filename = `gomoku-${record.exportedAt.replace(/[:.]/g, '-')}.json`;
         exportRecordBtn.disabled = true;
         exportStatus.textContent = '正在保存…';
         try {
-            if (recordServer) {
-                const response = await fetch('/api/records', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ filename, record })
-                });
-                if (response.ok) {
-                    const data = await response.json();
-                    exportStatus.textContent = `已保存到 ${data.file}`;
-                    return;
-                }
+            const response = await fetch('/api/records', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename, record })
+            });
+            if (response.ok) {
+                const data = await response.json();
+                exportStatus.textContent = `已保存到 ${data.file}`;
+            } else {
+                exportStatus.textContent = '服务器拒绝保存记录';
             }
-            downloadRecord(record, filename);
-            exportStatus.textContent = recordServer
-                ? `服务器拒绝保存，已下载 ${filename}`
-                : `已下载 ${filename}（用 python serve.py 启动可直接写入 records/）`;
         } catch (error) {
-            downloadRecord(record, filename);
-            exportStatus.textContent = `保存失败，已下载 ${filename}`;
+            exportStatus.textContent = '保存失败，请检查记录服务器';
         } finally {
             exportRecordBtn.disabled = false;
         }
