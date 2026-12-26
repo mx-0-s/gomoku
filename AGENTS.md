@@ -12,16 +12,16 @@ python -m http.server 8000
 # 打开 http://localhost:8000/
 ```
 
-`serve.py` 是本地可选的记录服务器（静态文件 + `POST /api/records`），和 `start.bat` 一样被 git 忽略；没有它时导出退化为下载 JSON。直接 `file://` 会失去 Worker 并行，棋力下降。
+`serve.py` 是本地可选的记录服务器（静态文件 + `POST /api/records`），和 `start.bat` 一样被 git 忽略；只有其 ping 成功时才显示导出选项。直接 `file://` 会失去 Worker 并行，棋力下降。
 
 ## 2. 常用命令
 
 ```powershell
 node test/gomoku-engine.test.mjs          # 15 条引擎回归
-node test/gomoku-tactics.test.mjs         # 31 条战术回归，硬门槛
-node bench/tactics.mjs --verbose          # 31 条逐条输出
+node test/gomoku-tactics.test.mjs         # 32 条战术回归，硬门槛
+node bench/tactics.mjs --verbose          # 32 条逐条输出
 node bench/tactics-hard.mjs --verbose     # 手动 hard tier，应保持 8/8
-node bench/mutations.mjs                  # 31 条的 mutation 覆盖检查
+node bench/mutations.mjs                  # 32 条的 mutation 覆盖检查
 node bench/match.mjs --positions 12 --ref-depth 10
 node bench/match.mjs --positions 12 --tactical
 node bench/records.mjs --plies 16,18,20
@@ -31,9 +31,9 @@ node --check js/gomoku-app.js
 node --check js/gomoku-worker.js
 ```
 
-- **31/31 是回归门槛，不是棋力评分。** `bench/tactics-hard.mjs` 和 `bench/mutations.mjs` 是手动诊断，不进入 `node --test`。
+- **32/32 是回归门槛，不是棋力评分。** `bench/tactics-hard.mjs` 和 `bench/mutations.mjs` 是手动诊断，不进入 `node --test`。
 - 某些受限环境里 `node --test test/` 会因 spawn 被拒；直接跑两个测试文件等价。
-- 目前 0% / 50% / 100% 进攻强度下 31 条都是 31/31。
+- 默认 0% 和 100% 进攻强度下 32 条都是 32/32；50% 下 opening-reply 质量用例会红（VCT/Worker 修复前已如此）。
 
 ## 3. 目录
 
@@ -46,10 +46,10 @@ node --check js/gomoku-worker.js
 | `test/gomoku-engine.test.mjs` | 引擎回归（15 条） |
 | `test/gomoku-tactics.test.mjs` | 战术回归，读取 `bench/cases.mjs` |
 | `test/selfplay.mjs` | 手动自对弈模板，不进入自动化测试 |
-| `bench/cases.mjs` | 31 条快速回归用例 |
+| `bench/cases.mjs` | 32 条快速回归用例 |
 | `bench/cases-hard.mjs` | 手动 hard tier：两盘记录的 quiet-setup 局面 |
 | `bench/tactics.mjs` / `bench/tactics-hard.mjs` | 两档用例的 bench 入口 |
-| `bench/mutations.mjs` | 运行时生成破坏版引擎，检查 31 条的覆盖 |
+| `bench/mutations.mjs` | 运行时生成破坏版引擎，检查 32 条的覆盖 |
 | `bench/match.mjs` / `bench/positions.mjs` | 选点质量裁判 / 确定性中盘生成器 |
 | `bench/records.mjs` | 对战记录回放，守 ±WIN_SCORE/2 假分 |
 | `records/` | 本地对局 JSON（git 忽略） |
@@ -64,7 +64,7 @@ node --check js/gomoku-worker.js
 - **换色反对称**：`raw = own - threat`，双方系数都是 1.0。不要给对手乘 >1 的系数；`searchRootMove` 永远返回白方视角分。
 - `searchRootMove`：白方最大化、黑方最小化；Zobrist 双键 TT（`2^17`）、PVS、TT move 优先；分支 4（强制着最多 6），根着 8。根着前 2 层对双方额外保留 level-3 着法（`LEVEL_THREE_PLIES = 2`），用来看见“quiet setup → 下一手 VCF”；`setLevelThreeExpansion(false)` 可恢复旧版 4 候选，默认开启。
 - `leafScore`：`|eval| >= 10,000` 进 `resolveThreats`。静止搜索先处理成五，再做一层“四”，且必须先补对手被迫的成五挡点，否则会夹到 ±`WIN_SCORE/2`。
-- `findVcfWin` 只走造四；`findVctWin` 把活三也当逼着。VCT 是保守证明：防守方已有成五/造四就放弃这条线。根着 VCT 防守只查安静根着，`VCT_DEFENSE_NODES = 1000`。
+- `findVcfWin` 只走造四；`findVctWin` 把活三也当逼着。默认 VCT 是保守证明：防守方已有成五/造四就放弃这条线。根着 VCT 防守对安静根着用默认模式；根着若造出四/活三，则用 `handleDefenderThreats` 模式，允许对手先有单个成五点或造四威胁，但必须先应手或用冲四保持先手。`VCT_DEFENSE_NODES = 1000`。
 - 风格：`setAttackIntensity(0..1)` 改 `moveOpponent`、`levelFour`、进攻 VCT 预算；**不改**立即成五/挡五、强制候选、VCF/VCT 防守。风格变化必须 `ttFlag.fill(0)`。
 - 开局库只有黑方第三手花月/浦月；白方没有开局库。
 
@@ -74,16 +74,16 @@ node --check js/gomoku-worker.js
 - 颜色：`player === 1` 才是黑；不要用 `HUMAN`/`AI` 判断黑白。`evaluateInParallel` 白方降序、黑方升序。
 - 强度滑杆：单人 `#attackIntensity`；自对弈 `#blackIntensity` / `#whiteIntensity`；默认 0%。存档键 `gomoku-attack`、`gomoku-selfplay-black`、`gomoku-selfplay-white`。
 - 候选扩展：`#levelThreeExpansion` 复选框，默认开，存档键 `gomoku-level3`；只影响并行搜索，单线程回退不受影响。
-- Worker 池：`POOL_SIZE = max(1, min(8, hardwareConcurrency - 1))`；常驻、任务队列 + 动态领取；任务 `{ id, board, player, candidates, depth, style|intensity, levelThreeExpansion }`，回包 `{ id, results }`；主线程用 `id` 丢弃过期结果。不要退回每个任务 new Worker。
+- Worker 池：`POOL_SIZE = max(1, min(8, hardwareConcurrency - 1))`；常驻、任务队列 + 动态领取；任务 `{ id, board, player, candidates, depth, style|intensity, levelThreeExpansion }`，回包 `{ id, results }`；主线程用 `id` 丢弃过期结果。失败 worker 必须从 idle 移除；补池失败时 `rejectAll`，由 AI 走单线程回退。不要退回每个任务 new Worker。
 - 根着：主线程 `scoreMove` 全盘评分，根着 = 强制着 + 静态高分共 8 个；同分随机选。
-- 记录导出：`gomoku-game-record` v1；settings 含 `searchDepth / roots / levelThreeExpansion / vcf / vct`，moves 含 `source` 与 AI 的 `search` 详情（score/depth/roots/nodes/totalNodes/cutoffs/ms/rank/ties/rootScores/line），result 含 `line`；`bench/records.mjs` 回放时应用 `levelThreeExpansion`。只有本地 `serve.py` 的 ping 成功才走 `POST /api/records`，否则下载 JSON；改字段同步 bench + README。
+- 记录导出：`gomoku-game-record` v1；仅含格式版本、导出时间、棋盘尺寸、双方身份、结果和每手序号/颜色/坐标。只有本地 `serve.py` 的 ping 成功才显示导出按钮并走 `POST /api/records`；改字段同步 bench + README。
 
 ## 6. 不可破坏的约束
 
 1. **不加超时/时间预算**：不要 `timeMs`、deadline、iterative-deepening 超时中断；搜索算完为止。要加先得到用户明确同意。
 2. **零依赖**：不引入 npm 包、CDN、构建工具。
 3. **UMD/Worker 兼容**：引擎必须能被 `require`、`<script>`、`importScripts` 加载。
-4. **31 条是硬门槛**：任何改动不能低于 31/31；新增回归用例加 `bench/cases.mjs`。hard tier 应保持 8/8，不计入 31。
+4. **32 条是硬门槛**：任何改动不能低于 32/32；新增回归用例加 `bench/cases.mjs`。hard tier 应保持 8/8，不计入 32。
 5. **安全阀不能弱化**：立即成五、挡五、强制四/4 级候选、VCF/VCT 防守，不能因棋风或评估调参删除。
 6. **默认保持均衡**：进攻强度默认 0%；除非用户明确要求，不要改成进攻。
 7. **分数视角**：`searchRootMove` 永远白方视角；黑方选点按升序取。
@@ -117,15 +117,15 @@ level-3 候选扩展后，D10 的 8 根着时间约 1.2–1.5×，节点约 1.1�
 - **自对弈**：`test/selfplay.mjs`，profile 支持 `name / engine / depth / roots / vcf / vct / intensity`；两个 profile 独立加载引擎（清 `require.cache`），避免共享 TT；样本至少 6–20 局，分执黑/执白看。
 - **换色对称**：构造 `B' = 3 - B`，`searchRootMove(B, move, 2, d) === -searchRootMove(B', move, 1, d)`；先清 TT 再比冷分。
 - **DOM**：Node `vm` + 假 `document`/`canvas`/`Worker`，假 Worker 同步回包；可验证两档、滑杆、重开后的池重建。
-- **hard tier / mutations**：`bench/tactics-hard.mjs` 应保持 8/8；变红说明 quiet-setup 候选扩展回归。`bench/mutations.mjs` 会报告 root VCF/VCT 防守、leaf quiescence 集成等已知覆盖缺口，不要把 known gap 当成引擎失败。
+- **hard tier / mutations**：`bench/tactics-hard.mjs` 应保持 8/8；变红说明 quiet-setup 候选扩展回归。`bench/mutations.mjs` 会报告 root VCF 防守、leaf quiescence 集成等已知覆盖缺口，不要把 known gap 当成引擎失败。
 
 ## 10. 已知限制 / 下一步
 
-- VCT 是保守版，不模拟“安静准备手 → 下一手 VCF”的完整 threat-space；根着 VCT 防守只查安静根着。
+- 默认进攻 VCT 仍是保守版，不模拟“安静准备手 → 下一手 VCF”的完整 threat-space；根着 VCT 防守已能处理造四/活三根着，但仍不是完整双向 VCT。
 - 白方没有开局库，固定开局下容易重演；静态评估是点级 top3 + 4 级点计数 + 广度，不是按线去重。
 - 静止搜索的“四”层只有一层；TT 直接映射、无 aging；没有时间预算；自对弈样本偏小。
 - **已修（2026-12）**：对手的 quiet setup（如两条记录里的 `(4,6)` / `(6,6)`）原本排第 5/7，被 4 候选裁剪掉。现在 `searchRootMove` 在根着前 2 层对双方额外保留 level-3 着法，hard tier 8/8；记录回放中 G2 白 18 的 `(8,10)` 已判 `LOSS`，`(10,11)` 成为非 `LOSS` 的最佳根着。
-- 下一步优先级：① 补 root VCF/VCT 防守和 leaf quiescence 的集成用例；② 完整 VCT 防守/线级评估；③ 白方开局库；④ 再调默认进攻强度。
+- 下一步优先级：① 补 root VCF 防守和 leaf quiescence 的集成用例；② 完整双向 VCT/线级评估；③ 白方开局库；④ 再调默认进攻强度。
 
 ## 11. 交接检查清单
 
@@ -137,7 +137,7 @@ level-3 候选扩展后，D10 的 8 根着时间约 1.2–1.5×，节点约 1.1�
 
 提交前（如果用户要求提交）：
 
-- [ ] 31/31（至少 0% 和 100% 两档）
+- [ ] 32/32（至少 0% 和 100% 两档）
 - [ ] 引擎 15/15
 - [ ] `node bench/tactics-hard.mjs` 8/8
 - [ ] `node bench/mutations.mjs` 的 known gap 已复核
@@ -148,10 +148,10 @@ level-3 候选扩展后，D10 的 8 根着时间约 1.2–1.5×，节点约 1.1�
 
 ## 12. 给下一个 Session
 
-- 当前引擎只改了三处：根着前 2 层的 level-3 候选扩展、`setLevelThreeExpansion` 开关、根深度变化清 TT；评估、VCF/VCT、静止搜索、开局库都没动。
-- 状态：15/15、31/31、hard 8/8；D10 100% 对 HEAD 自对弈 4 局是 1–1–2，不能据此说新版更强。HEAD 有一局执白靠 VCF 赛跑获胜，新版在第 59 手误判 `WIN−16`。
+- 本轮修改：根着 VCT 防守对造四/活三根着改用 `handleDefenderThreats` 模式；Worker 池错误处理移除 idle 中的失败 worker，补池失败时回退单线程。新增 1 条根着 VCT 用例（32 条），mutation 新增 root VCT 覆盖。评估、静止搜索、开局库未动。
+- 状态：15/15、32/32、hard 8/8；D10 100% 对 HEAD 自对弈 4 局是 1–1–2（本轮后未重跑），不能据此说新版更强。HEAD 有一局执白靠 VCF 赛跑获胜，新版在第 59 手误判 `WIN−16`。
 - 不要把 hard case 当优化目标。先做聚合基准/错误分类，再做根着级统一强制线/赛跑裁决；不要继续按单局加特例。
-- mutation 仍报三个缺口：root VCF 防守、root VCT 防守、leaf quiescence 集成；补集成用例优先于继续调参。
-- UI 有“候选扩展”复选框（`gomoku-level3`）；记录含 `source` / `search` / `rootScores` / `result.line`，`bench/records.mjs` 会应用 `levelThreeExpansion`。
+- mutation 仍报两个缺口：root VCF 防守、leaf quiescence 集成；补集成用例优先于继续调参。
+- UI 有“候选扩展”复选框（`gomoku-level3`）；新导出记录仅含对局核心字段，`bench/records.mjs` 仍兼容旧记录中的 `levelThreeExpansion`。
 - 测试只用 D10（用户明确说 D12 太慢）；`serve.py` 本地可选且 git 忽略，启动用 `python -m http.server`。
-- 保持 31/31 + hard 8/8；不加时间预算、不引依赖、默认进攻强度 0%。
+- 保持 32/32 + hard 8/8；不加时间预算、不引依赖、默认进攻强度 0%。
