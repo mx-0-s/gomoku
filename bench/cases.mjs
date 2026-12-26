@@ -438,6 +438,21 @@ export const cases = [
             const score = engine.evaluatePattern(current, 7, 9, 1);
             return score === 10_000 ? true : `expected 10000, got ${score}`;
         }
+    },
+    {
+        name: 'root VCT defense handles the defender five point',
+        check(engine) {
+            // Black (9,9) completes a diagonal four. White must block at (7,7), which
+            // also creates a double open three. The old root defense skipped VCT for
+            // this non-quiet move, so a shallow search missed White's force.
+            const current = board(engine, [
+                [7, 6, 2], [7, 8, 2], [6, 7, 2], [8, 7, 2],
+                [5, 5, 1], [6, 6, 1], [8, 8, 1], [0, 0, 1]
+            ]);
+            const result = engine.searchRootMove(current, { row: 9, col: 9 }, 1, 2);
+            return result.score >= engine.WIN_SCORE / 2
+                ? true
+                : `expected a loss, got ${Math.round(result.score)}`;
+        }
     }
 ];
-

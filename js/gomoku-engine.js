@@ -838,14 +838,19 @@
         return moves.sort((a, b) => b.score - a.score).slice(0, 16);
     }
 
-    // Victory by Continuous Threats: fours and live threes instead of fours only. The proof
-    // is deliberately conservative: whenever the defender has a five point or can make a
-    // four, the line is abandoned, because those counter-threats need a different response.
-    // What remains is a forcing sequence the defender can only answer at the live-three
-    // defense points, so a proof is a real forced win.
-    function findVctWin(board, player, maxDepth = VCT_MAX_DEPTH, maxNodes = activeStyle.vctNodes) {
+    // Victory by Continuous Threats: fours and live threes instead of fours only. In the
+    // default mode the proof is deliberately conservative: whenever the defender has a
+    // five point or can make a four, the line is abandoned, because those counter-threats
+    // need a different response. What remains is a forcing sequence the defender can only
+    // answer at the live-three defense points, so a proof is a real forced win.
+    // When `handleDefenderThreats` is true, the defender may already have a single five
+    // point or a four-creating move. The attacker must answer that threat (or keep the
+    // defender busy with a four) before continuing; root VCT defense uses this mode for
+    // root moves that themselves create a four or a live three.
+    function findVctWin(board, player, maxDepth = VCT_MAX_DEPTH, maxNodes = activeStyle.vctNodes, options = {}) {
         const opponent = player === 1 ? 2 : 1;
         const budget = { nodes: 0 };
+        const handleDefenderThreats = options.handleDefenderThreats === true;
 
         function search(depth) {
             if (depth <= 0 || budget.nodes >= maxNodes) return null;
@@ -853,11 +858,28 @@
 
             const win = findImmediateMove(board, player);
             if (win) return [win];
-            if (findImmediateMove(board, opponent)) return null;
-            if (hasFourThreat(board, opponent)) return null;
+
+            let defenderFive = null;
+            let defenderHasFourThreat = false;
+            if (handleDefenderThreats) {
+                const defenderFives = fivePointList(board, opponent, 2);
+                // Two immediate five points cannot both be blocked; only an
+                // immediate win for the attacker (handled above) would save him.
+                if (defenderFives.length >= 2) return null;
+                if (defenderFives.length === 1) defenderFive = defenderFives[0];
+                defenderHasFourThreat = hasFourThreat(board, opponent);
+            } else {
+                if (findImmediateMove(board, opponent)) return null;
+                if (hasFourThreat(board, opponent)) return null;
+            }
 
             for (const move of vctMoves(board, player)) {
                 const analysis = move.analysis;
+                // A defender five point has to be occupied unless this move wins
+                // immediately, which was handled above. Only an attacker that can
+                // block and still make a threat can continue a VCT proof here.
+                if (defenderFive
+                    && (move.row !== defenderFive.row || move.col !== defenderFive.col)) continue;
                 // Two distinct five points cannot both be blocked.
                 if (analysis.fivePoints >= 2) return [move];
                 if (analysis.fivePoints === 1) {
@@ -877,6 +899,14 @@
                 }
                 if (analysis.openThree >= 1) {
                     board[move.row][move.col] = player;
+                    // A live three only forces the defender to answer when the
+                    // defender has no four-creating counter-move left. The single
+                    // defender five point (if any) was occupied by this move.
+                    if (handleDefenderThreats && defenderHasFourThreat
+                        && hasFourThreat(board, opponent)) {
+                        board[move.row][move.col] = 0;
+                        continue;
+                    }
                     const defenses = openThreeDefensePoints(board, move.row, move.col, player);
                     let line = null;
                     if (defenses.length > 0) {
@@ -1113,7 +1143,11 @@
             ttFlag.fill(0);
             lastSearchDepth = depth;
         }
+        // The root move may itself create a four or a live three. A quiet root
+        // still uses the conservative VCT; a non-quiet root must let the defender
+        // answer it first, which is what the defender-threat-aware VCT models.
         const rootAnalysis = analyzePlacement(board, move.row, move.col, player);
+        const rootQuiet = rootAnalysis.fivePoints === 0 && rootAnalysis.openThree === 0;
         const searchBoard = cloneBoard(board);
         searchBoard[move.row][move.col] = player;
         const context = { nodes: 0, cutoffs: 0, shallowDepth: depth - 1 };
@@ -1151,22 +1185,19 @@
                     depth
                 };
             }
-            // A quiet move hands the opponent a free turn, so a VCT proof for him is valid.
-            // For a move that already creates a four or a live three the opponent must answer
-            // that first, which a threat search starting from a free position would not model.
-            if (rootAnalysis.fivePoints === 0 && rootAnalysis.openThree === 0) {
-                const threats = findVctWin(searchBoard, opponent, VCT_MAX_DEPTH, VCT_DEFENSE_NODES);
-                if (threats) {
-                    const penalty = Math.min(threats.line.length * 2, WIN_SCORE / 2);
-                    return {
-                        row: move.row,
-                        col: move.col,
-                        score: opponent === 2 ? WIN_SCORE - penalty : -WIN_SCORE + penalty,
-                        nodes: threats.nodes,
-                        cutoffs: 0,
-                        depth
-                    };
-                }
+            const threats = rootQuiet
+                ? findVctWin(searchBoard, opponent, VCT_MAX_DEPTH, VCT_DEFENSE_NODES)
+                : findVctWin(searchBoard, opponent, VCT_MAX_DEPTH, VCT_DEFENSE_NODES, { handleDefenderThreats: true });
+            if (threats) {
+                const penalty = Math.min(threats.line.length * 2, WIN_SCORE / 2);
+                return {
+                    row: move.row,
+                    col: move.col,
+                    score: opponent === 2 ? WIN_SCORE - penalty : -WIN_SCORE + penalty,
+                    nodes: threats.nodes,
+                    cutoffs: 0,
+                    depth
+                };
             }
         }
         const result = alphaBeta(
