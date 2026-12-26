@@ -1,4 +1,4 @@
-// Manual hard tier. This is NOT the 31-case regression gate and is not loaded by
+// Manual hard tier. This is NOT the 32-case regression gate and is not loaded by
 // `node --test`. It contains record-derived positions that guard the quiet-setup candidate
 // expansion; it should stay at 8/8. See AGENTS.md for the current status.
 
@@ -42,6 +42,6 @@ console.log(`\nhard pass rate ${passed}/${total} in ${Date.now() - started} ms`)
 if (failures.length) {
     console.log('\nfailures:');
     for (const failure of failures) console.log(`  - [${failure.intensity * 100}%] ${failure.name}: ${failure.reason}`);
-    console.log('\nHard tier failed; check the level-3 quiet-setup candidate expansion. This tier is not part of the 31/31 gate.');
+    console.log('\nHard tier failed; check the level-3 quiet-setup candidate expansion. This tier is not part of the 32/32 gate.');
     process.exitCode = 1;
 }

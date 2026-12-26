@@ -1,5 +1,5 @@
 // Hard tier: positions taken from real exported games. These are deliberately NOT part of
-// the fast 31-case regression gate in bench/cases.mjs. They were red before the level-3
+// the fast 32-case regression gate in bench/cases.mjs. They were red before the level-3
 // candidate expansion and now guard it: the search must keep the opponent's quiet VCF setup
 // move in the top plies (see AGENTS.md).
 //

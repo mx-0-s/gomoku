@@ -1,4 +1,4 @@
-// Mutation check for the fast 31-case regression suite. This does not measure playing
+// Mutation check for the fast 32-case regression suite. This does not measure playing
 // strength: it answers a narrower question — if a whole subsystem is broken, does at least one
 // case notice? A mutation with no expected failure is reported as a coverage gap, not as a
 // failed engine.
@@ -20,15 +20,18 @@ const KEEP = process.argv.includes('--keep');
 const MUTATION_DIR = path.join(REPO, 'bench/variants', `.mutations-${process.pid}`);
 
 // `expect` lists cases that must fail when this subsystem is broken. `knownGap` means the
-// current 31 cases do not isolate the subsystem; it is reported, but it does not fail the run.
+// current 32 cases do not isolate the subsystem; it is reported, but it does not fail the run.
 const mutations = [
     {
         name: 'no-vct',
         edits: [[
-            'function findVctWin(board, player, maxDepth = VCT_MAX_DEPTH, maxNodes = activeStyle.vctNodes) {',
-            'function findVctWin(board, player, maxDepth = VCT_MAX_DEPTH, maxNodes = activeStyle.vctNodes) {\n        return null;'
+            'function findVctWin(board, player, maxDepth = VCT_MAX_DEPTH, maxNodes = activeStyle.vctNodes, options = {}) {',
+            'function findVctWin(board, player, maxDepth = VCT_MAX_DEPTH, maxNodes = activeStyle.vctNodes, options = {}) {\n        return null;'
         ]],
-        expect: ['VCT finds the double open three win']
+        expect: [
+            'VCT finds the double open three win',
+            'root VCT defense handles the defender five point'
+        ]
     },
     {
         name: 'no-vcf',
@@ -71,11 +74,18 @@ const mutations = [
     {
         name: 'no-root-vct-defense',
         edits: [[
-            'const threats = findVctWin(searchBoard, opponent, VCT_MAX_DEPTH, VCT_DEFENSE_NODES);',
+            /const threats = rootQuiet[\s\S]*?\{ handleDefenderThreats: true \}\s*\);/,
             'const threats = null;'
         ]],
-        expect: [],
-        knownGap: 'no 31-case covers the root VCT defense path'
+        expect: ['root VCT defense handles the defender five point']
+    },
+    {
+        name: 'no-root-vct-threat-handling',
+        edits: [[
+            '{ handleDefenderThreats: true }',
+            '{}'
+        ]],
+        expect: ['root VCT defense handles the defender five point']
     },
     {
         name: 'no-leaf-quiescence',
@@ -84,7 +94,7 @@ const mutations = [
             'return score;'
         ]],
         expect: [],
-        knownGap: 'the quiescence case calls resolveThreats directly; disabling the leafScore call is not noticed by any 31-case'
+        knownGap: 'the quiescence case calls resolveThreats directly; disabling the leafScore call is not noticed by any 32-case'
     }
 ];
 
