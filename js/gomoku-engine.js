@@ -74,6 +74,10 @@
     // sample was 2-2 with every game won by Black, i.e. no visible gain. Keep the cheaper 4
     // until a stronger harness shows a difference.
     const SEARCH_BRANCH_LIMIT = 4;
+    // Search-internal candidate ordering stays colour-neutral at 1.0. The style slider's
+    // moveOpponent belongs to scoreMove (static point/root ranking), so an attack setting
+    // does not destabilise the candidate order inside the tree.
+    const SEARCH_OPPONENT_WEIGHT = 1.0;
     const MAX_FORCED_MOVES = 6;
     // Near the root, also keep level-3 moves for both sides. A quiet three that becomes a
     // VCF next move often ranks 5-7 and is otherwise pruned by the four-candidate cap.
@@ -115,17 +119,24 @@
     // Symmetric for both colours (own minus opponent), and free: the per-point scores are
     // already computed in evaluateBoard.
     const THREAT_BREADTH = 1_500;
+    // Selective root deepening. When the two best root scores are within this margin
+    // (White-perspective points), the app re-searches every close finalist two plies deeper.
+    // The all-inclusive finalist rule keeps tied top moves from being reduced to an arbitrary
+    // pair; the constants are shared with the benchmark so it measures the same policy.
+    const HYBRID_CLOSE_MARGIN = 1000;
+    const HYBRID_EXTRA_PLIES = 2;
     // Play-style slider. 0 is Balanced and 1 is Attack; intermediate values interpolate the
     // aggregation weights and the VCT attack budget. Immediate wins/blocks, forced
-    // candidates and VCT defense never change.
+    // candidates and VCT defense never change. The opponent weight starts at neutral 1.0
+    // and drops to 0.9 at full attack; the leaf evaluation stays colour-symmetric.
     const STYLE_PRESETS = {
         balanced: {
-            moveOpponent: 1.2,
+            moveOpponent: 1.0,
             levelFour: 10_000,
             vctNodes: VCT_MAX_NODES
         },
         attack: {
-            moveOpponent: 1.0,
+            moveOpponent: 0.9,
             levelFour: 14_000,
             vctNodes: 1800
         }
@@ -144,7 +155,7 @@
         if (Math.abs(intensity - activeIntensity) < 1e-4) return;
         activeIntensity = intensity;
         activeStyle = {
-            moveOpponent: 1.2 - 0.2 * intensity,
+            moveOpponent: 1.0 - 0.1 * intensity,
             levelFour: 10_000 + 4_000 * intensity,
             vctNodes: Math.round(1_200 + 600 * intensity)
         };
@@ -502,7 +513,7 @@
                 threatLevel: levelOf(threat),
                 ownFivePoints: own.fivePoints,
                 threatFivePoints: threat.fivePoints,
-                score: own.score + threat.score * activeStyle.moveOpponent + POSITION_SCORE[move.row][move.col]
+                score: own.score + threat.score * SEARCH_OPPONENT_WEIGHT + POSITION_SCORE[move.row][move.col]
             });
         }
         points.sort((a, b) => b.score - a.score);
@@ -1229,5 +1240,25 @@
         return moves[0] ? { row: moves[0].row, col: moves[0].col } : null;
     }
 
-    return { SIZE, WIN_SCORE, setStyle, setAttackIntensity, setLevelThreeExpansion, createBoard, cloneBoard, checkWin, evaluatePattern, scoreMove, evaluateBoard, bestThreat, listEmptyPoints, listCandidateMoves, getSearchMoves, findOpeningMove, findImmediateMove, fivePointsThrough, findVcfWin, findVctWin, openThreeDefensePoints, resolveThreats, fourThreatPoints, chooseEvaluationMove, searchDepthForMoves, searchRootMove };
+    // Root results are always White-perspective; `player` only chooses ascending or descending
+    // preference. Return every root within `margin` of the best when the top two are close,
+    // otherwise null so the caller keeps the ordinary ranking. A tie keeps all tied roots.
+    function orderRootResults(results, player) {
+        return results.slice().sort((a, b) => (player === 2 ? b.score - a.score : a.score - b.score));
+    }
+
+    function closeRootFinalists(results, player, margin = HYBRID_CLOSE_MARGIN) {
+        if (results.length < 2 || !(margin >= 0)) return null;
+        const ordered = orderRootResults(results, player);
+        const gap = player === 2
+            ? ordered[0].score - ordered[1].score
+            : ordered[1].score - ordered[0].score;
+        if (gap > margin) return null;
+        const best = ordered[0].score;
+        return ordered.filter(result =>
+            (player === 2 ? best - result.score : result.score - best) <= margin
+        );
+    }
+
+    return { SIZE, WIN_SCORE, HYBRID_CLOSE_MARGIN, HYBRID_EXTRA_PLIES, setStyle, setAttackIntensity, setLevelThreeExpansion, createBoard, cloneBoard, checkWin, evaluatePattern, scoreMove, evaluateBoard, bestThreat, listEmptyPoints, listCandidateMoves, getSearchMoves, findOpeningMove, findImmediateMove, fivePointsThrough, findVcfWin, findVctWin, openThreeDefensePoints, resolveThreats, fourThreatPoints, chooseEvaluationMove, searchDepthForMoves, searchRootMove, orderRootResults, closeRootFinalists };
 });

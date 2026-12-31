@@ -1,5 +1,9 @@
 document.addEventListener('DOMContentLoaded', () => {
-    const { SIZE, createBoard, cloneBoard, checkWin, listEmptyPoints, findOpeningMove, findImmediateMove, findVcfWin, findVctWin, chooseEvaluationMove } = GomokuEngine;
+    const {
+        SIZE, HYBRID_CLOSE_MARGIN, HYBRID_EXTRA_PLIES,
+        createBoard, cloneBoard, checkWin, listEmptyPoints, findOpeningMove, findImmediateMove,
+        findVcfWin, findVctWin, chooseEvaluationMove, orderRootResults, closeRootFinalists
+    } = GomokuEngine;
     let HUMAN = 1;
     let AI = 2;
     const MAX_WORKERS = 8;
@@ -53,11 +57,11 @@ document.addEventListener('DOMContentLoaded', () => {
     HUMAN = humanColor;
     AI = humanColor === 1 ? 2 : 1;
 
-    // D8 is gone: the two tiers are Standard D10 and Deep D12. Older `fast` preferences
-    // migrate to Standard, so a returning player is not dropped into a much slower tier
-    // without asking.
+    // D8 is gone: the tiers are Standard D10, Hybrid D10→D12 (selective deepening) and Deep
+    // D12. Older `fast` or unknown preferences migrate to Standard, so a returning player is
+    // not dropped into a much slower tier without asking.
     let speedMode = readPreference('gomoku-speed', 'standard');
-    if (speedMode !== 'deep') speedMode = 'standard';
+    if (!['standard', 'hybrid', 'deep'].includes(speedMode)) speedMode = 'standard';
     // Migrate the old balanced/attack toggle: attack becomes 100%, balanced 0%.
     const legacyStyle = readPreference('gomoku-style', '');
     const storedIntensity = readPreference('gomoku-attack', legacyStyle === 'attack' ? '100' : '0');
@@ -87,6 +91,10 @@ document.addEventListener('DOMContentLoaded', () => {
     function searchDepth() {
         if (selfPlay) return 10;
         return speedMode === 'deep' ? 12 : 10;
+    }
+
+    function selectiveDeepeningEnabled() {
+        return !selfPlay && speedMode === 'hybrid';
     }
 
     const canvas = document.getElementById('gameCanvas');
@@ -373,9 +381,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function searchMetaText() {
         if (!lastSearchMeta) return 'READY';
-        const { depth, roots, nodes, ms } = lastSearchMeta;
+        const { depth, baseDepth = depth, roots, deepRoots = 0, nodes, ms } = lastSearchMeta;
         const time = ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
-        return `D${depth} · ${roots}R · ${formatCount(nodes)}N · ${time}`;
+        const depthText = baseDepth !== depth ? `D${baseDepth}→D${depth}` : `D${depth}`;
+        const rootsText = deepRoots > 0 ? `${roots}→${deepRoots}R` : `${roots}R`;
+        return `${depthText} · ${rootsText} · ${formatCount(nodes)}N · ${time}`;
     }
 
     function colorName(color) {
@@ -397,17 +407,19 @@ document.addEventListener('DOMContentLoaded', () => {
             input.checked = input.value === activeMode;
         });
         speedDescription.textContent = selfPlay
-            ? '自对弈：黑白双方固定使用标准 D10（10 层搜索）。'
+            ? '自对弈：双方固定使用标准 D10（10 层搜索）。'
             : (speedMode === 'deep'
-                ? '深度：全程 12 层，8 个根着，最慢但最强。'
-                : '标准：全程 10 层，8 个根着。');
+                ? '深度：固定 12 层搜索，8 个根着。'
+                : (speedMode === 'hybrid'
+                    ? '混合：基础 10 层；最高分与次高分接近时，相关根着加深到 12 层。'
+                    : '标准：固定 10 层搜索，8 个根着。'));
     }
 
     function intensityDescription(value) {
-        if (value <= 0) return '均衡：根着排序更看重对手威胁，优先防守。';
-        if (value < 50) return '轻度进攻：稍微重视自己的棋形。';
-        if (value < 100) return '进攻：更重视自己的棋形，可能冒险。';
-        return '强攻：最大进攻权重，风险也最高。';
+        if (value <= 0) return '均衡：对手威胁按原始权重计入，不再额外加权。';
+        if (value < 50) return '轻度进攻：略微降低对手威胁权重，增加进攻奖励。';
+        if (value < 100) return '进攻：进一步降低对手威胁权重，更重视自己的棋形。';
+        return '强攻：对手威胁权重最低，4 级奖励和 VCT 预算最高。';
     }
 
     function syncIntensityControl() {
@@ -494,7 +506,7 @@ document.addEventListener('DOMContentLoaded', () => {
             .sort((a, b) => b.score - a.score);
         if (!rankedMoves.length) return null;
 
-        const depth = searchDepth();
+        const baseDepth = searchDepth();
         const rootMoves = [];
         const seen = new Set();
         // Forcing moves come first, then the best static scores. Eight roots is one worker
@@ -507,49 +519,83 @@ document.addEventListener('DOMContentLoaded', () => {
             if (rootMoves.length >= ROOT_LIMIT) break;
         }
 
-        parallelText.textContent = `Alpha-Beta · 深度 ${depth} · ${rootMoves.length} 个根着`;
+        parallelText.textContent = `Alpha-Beta · 深度 ${baseDepth} · ${rootMoves.length} 个根着`;
         const searchStarted = performance.now();
         const searchBatches = await Promise.all(rootMoves.map(move => poolRequest({
             board: snapshot,
             player,
-            depth,
+            depth: baseDepth,
             intensity: intensity / 100,
             levelThreeExpansion,
             candidates: [move]
         })));
         if (version !== analysisId) return null;
-        const searchElapsed = performance.now() - searchStarted;
-        const ranked = searchBatches.flatMap(batch => batch.results)
-            .sort((a, b) => (player === 2 ? b.score - a.score : a.score - b.score));
-        if (!ranked.length) {
-            return { ...rootMoves[0], source: 'search', depth, roots: rootMoves.length };
+        const initialRanked = orderRootResults(searchBatches.flatMap(batch => batch.results), player);
+        if (!initialRanked.length) {
+            return { ...rootMoves[0], source: 'search', depth: baseDepth, roots: rootMoves.length };
         }
+
+        // When the top two root scores are close, the D10 ranking is uncertain. Re-search
+        // every root within the close margin at D+2 and choose only among those finalists.
+        // Roots outside the margin are not compared against the deeper scores: mixed depths
+        // are not a common scale. Tied or near-best roots are all kept, never an arbitrary pair.
+        let finalRanked = initialRanked;
+        let finalDepth = baseDepth;
+        let deepRoots = 0;
+        let totalNodes = initialRanked.reduce((sum, result) => sum + (result.nodes || 0), 0);
+        const finalists = selectiveDeepeningEnabled()
+            ? closeRootFinalists(initialRanked, player, HYBRID_CLOSE_MARGIN)
+            : null;
+        if (finalists) {
+            const deepDepth = baseDepth + HYBRID_EXTRA_PLIES;
+            parallelText.textContent = `Alpha-Beta · 深度 ${baseDepth} → ${deepDepth} · ${finalists.length} 个根着加深`;
+            const deepBatches = await Promise.all(finalists.map(move => poolRequest({
+                board: snapshot,
+                player,
+                depth: deepDepth,
+                intensity: intensity / 100,
+                levelThreeExpansion,
+                candidates: [move]
+            })));
+            if (version !== analysisId) return null;
+            const deepRanked = orderRootResults(deepBatches.flatMap(batch => batch.results), player);
+            if (deepRanked.length) {
+                finalRanked = deepRanked;
+                finalDepth = deepDepth;
+                deepRoots = deepRanked.length;
+                totalNodes += deepRanked.reduce((sum, result) => sum + (result.nodes || 0), 0);
+            }
+        }
+        const searchElapsed = performance.now() - searchStarted;
         lastSearchMeta = {
-            depth,
+            depth: finalDepth,
+            baseDepth,
             roots: rootMoves.length,
-            nodes: ranked.reduce((sum, result) => sum + (result.nodes || 0), 0),
+            deepRoots,
+            nodes: totalNodes,
             ms: searchElapsed
         };
         // Equal scores are equally good as far as the evaluation is concerned, so one of them
         // is picked at random. Without this the AI replays the same game down to the move and
         // a single losing line repeats forever.
-        const bestMoves = ranked.filter(result => result.score === ranked[0].score);
+        const bestMoves = finalRanked.filter(result => result.score === finalRanked[0].score);
         const chosen = bestMoves[Math.floor(Math.random() * bestMoves.length)];
-        const rank = ranked.findIndex(result => result.row === chosen.row && result.col === chosen.col) + 1;
+        const rank = finalRanked.findIndex(result => result.row === chosen.row && result.col === chosen.col) + 1;
         return {
             row: chosen.row,
             col: chosen.col,
             source: 'search',
             score: chosen.score,
-            depth: chosen.depth ?? depth,
+            depth: chosen.depth ?? finalDepth,
             roots: rootMoves.length,
+            deepRoots,
             nodes: chosen.nodes,
-            totalNodes: lastSearchMeta.nodes,
+            totalNodes,
             cutoffs: chosen.cutoffs,
             ms: searchElapsed,
             rank,
             ties: bestMoves.length,
-            rootScores: ranked.map(result => ({
+            rootScores: finalRanked.map(result => ({
                 row: result.row,
                 col: result.col,
                 score: result.score

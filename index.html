@@ -58,9 +58,10 @@
                     <fieldset class="mode-switch" aria-label="思考速度">
                         <legend class="visually-hidden">思考速度</legend>
                         <label class="mode-option"><input type="radio" name="speed-mode" value="standard"><span>标准 D10</span></label>
+                        <label class="mode-option"><input type="radio" name="speed-mode" value="hybrid"><span>混合 D10→D12</span></label>
                         <label class="mode-option"><input type="radio" name="speed-mode" value="deep"><span>深度 D12</span></label>
                     </fieldset>
-                    <p class="mode-description" id="speedDescription">标准：10 层搜索，默认档。</p>
+                    <p class="mode-description" id="speedDescription">标准：固定 10 层搜索，8 个根着。</p>
                     <div class="intensity-control" id="singleIntensityControl">
                         <label for="attackIntensity">进攻强度</label>
                         <input type="range" id="attackIntensity" min="0" max="100" step="5" value="0">
@@ -78,7 +79,7 @@
                             <output id="whiteIntensityValue" for="whiteIntensity">0%</output>
                         </div>
                     </div>
-                    <p class="mode-description" id="styleDescription">均衡：对手威胁权重更高，优先防守。</p>
+                    <p class="mode-description" id="styleDescription">均衡：对手威胁按原始权重计入，不再额外加权。</p>
                     <label class="toggle-option" for="levelThreeExpansion">
                         <input type="checkbox" id="levelThreeExpansion" checked>
                         <span class="toggle-track" aria-hidden="true"></span>

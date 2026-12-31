@@ -59,6 +59,31 @@ test('search depth follows the requested move-count bands', () => {
     assert.equal(engine.searchDepthForMoves(21), 10);
 });
 
+test('close root finalists keep every tied or near-best move for both colours', () => {
+    const results = [
+        { row: 0, col: 0, score: 300 },
+        { row: 0, col: 1, score: 1000 },
+        { row: 0, col: 2, score: 900 },
+        { row: 0, col: 3, score: 200 },
+        { row: 0, col: 4, score: 1000 }
+    ];
+    assert.deepEqual(engine.orderRootResults(results, 2).map(result => result.col), [1, 4, 2, 0, 3]);
+    assert.deepEqual(engine.orderRootResults(results, 1).map(result => result.col), [3, 0, 2, 1, 4]);
+
+    // Margin 0 keeps the tied top two only; margin 100 also includes the 900 point root.
+    assert.deepEqual(engine.closeRootFinalists(results, 2, 0).map(result => result.col), [1, 4]);
+    assert.deepEqual(engine.closeRootFinalists(results, 2, 100).map(result => result.col), [1, 4, 2]);
+    assert.deepEqual(engine.closeRootFinalists(results, 1, 100).map(result => result.col), [3, 0]);
+    assert.equal(engine.closeRootFinalists(results, 1, 99), null);
+    assert.equal(engine.closeRootFinalists(results.slice(0, 1), 2, 1000), null);
+
+    // The default margin is inclusive and works from both score directions.
+    const boundary = [{ row: 0, col: 0, score: 2000 }, { row: 0, col: 1, score: 1000 }];
+    assert.equal(engine.closeRootFinalists(boundary, 2).length, 2);
+    assert.equal(engine.closeRootFinalists(boundary, 1).length, 2);
+    assert.equal(engine.closeRootFinalists(boundary, 2, 999), null);
+});
+
 test('minimax recognizes an immediate winning root move', () => {
     const board = engine.createBoard();
     for (let col = 3; col < 7; col++) board[7][col] = 2;
