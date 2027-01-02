@@ -1,4 +1,7 @@
-// Replays exported game records and re-scores the AI's decisions with the current engine.
+// Replays exported game records (v1 and the richer v2 format) and re-scores the AI's
+// decisions with the current engine. v2 adds settings, the result line, per-move search
+// telemetry and a summary; the replay still only needs the core move list and, when
+// present, the settings that produced it.
 //
 // The point is regression, not strength measurement: an exported loss is enough to catch an
 // evaluation that clamps a leaf to +/-WIN_SCORE/2 — a fake win/loss that dwarfs every real
@@ -191,7 +194,7 @@ for (const { file, data } of records) {
     const depth = depthFor(data);
     const colours = aiColours(data);
     const name = path.basename(file);
-    console.log(`\n${name}  (${data.mode || 'unknown'}, depth ${depth}, level3 ${levelThreeFor(data) ? 'on' : 'off'}, ` +
+    console.log(`\n${name}  (v${data.version || 1}, ${data.mode || 'unknown'}, depth ${depth}, level3 ${levelThreeFor(data) ? 'on' : 'off'}, ` +
         `black ${data.players ? data.players.black : '?'}, white ${data.players ? data.players.white : '?'})`);
     if (colours.length === 0) {
         console.log('  no AI side in this record, skipped');

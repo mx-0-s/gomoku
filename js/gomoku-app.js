@@ -1,6 +1,6 @@
 document.addEventListener('DOMContentLoaded', () => {
     const {
-        SIZE, HYBRID_CLOSE_MARGIN, HYBRID_EXTRA_PLIES,
+        SIZE, WIN_SCORE, HYBRID_CLOSE_MARGIN, HYBRID_EXTRA_PLIES,
         createBoard, cloneBoard, checkWin, listEmptyPoints, findOpeningMove, findImmediateMove,
         findVcfWin, findVctWin, chooseEvaluationMove, orderRootResults, closeRootFinalists
     } = GomokuEngine;
@@ -62,13 +62,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // not dropped into a much slower tier without asking.
     let speedMode = readPreference('gomoku-speed', 'standard');
     if (!['standard', 'hybrid', 'deep'].includes(speedMode)) speedMode = 'standard';
-    // Migrate the old balanced/attack toggle: attack becomes 100%, balanced 0%.
+    // New players start at a slightly aggressive 50%. The old balanced/attack toggle
+    // still migrates to 0% / 100% for existing preferences; a stored slider value wins.
     const legacyStyle = readPreference('gomoku-style', '');
-    const storedIntensity = readPreference('gomoku-attack', legacyStyle === 'attack' ? '100' : '0');
+    const legacyDefault = legacyStyle === 'attack' ? '100' : legacyStyle === 'balanced' ? '0' : '50';
+    const storedIntensity = readPreference('gomoku-attack', legacyDefault);
     let attackIntensity = Math.max(0, Math.min(100, Number(storedIntensity) || 0));
     // Self-play keeps one style per colour. Both sides are AI and both search at D10.
-    let blackIntensity = Math.max(0, Math.min(100, Number(readPreference('gomoku-selfplay-black', '0')) || 0));
-    let whiteIntensity = Math.max(0, Math.min(100, Number(readPreference('gomoku-selfplay-white', '0')) || 0));
+    let blackIntensity = Math.max(0, Math.min(100, Number(readPreference('gomoku-selfplay-black', '50')) || 0));
+    let whiteIntensity = Math.max(0, Math.min(100, Number(readPreference('gomoku-selfplay-white', '50')) || 0));
     // New search keeps level-3 candidates near the root. The checkbox restores the old
     // four-candidate search for a direct feel comparison; it only affects parallel search.
     let levelThreeExpansion = readPreference('gomoku-level3', '1') !== '0';
@@ -532,7 +534,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (version !== analysisId) return null;
         const initialRanked = orderRootResults(searchBatches.flatMap(batch => batch.results), player);
         if (!initialRanked.length) {
-            return { ...rootMoves[0], source: 'search', depth: baseDepth, roots: rootMoves.length };
+            return {
+                ...rootMoves[0],
+                source: 'search',
+                depth: baseDepth,
+                roots: rootMoves.length,
+                intensity,
+                levelThreeExpansion
+            };
         }
 
         // When the top two root scores are close, the D10 ranking is uncertain. Re-search
@@ -587,6 +596,7 @@ document.addEventListener('DOMContentLoaded', () => {
             source: 'search',
             score: chosen.score,
             depth: chosen.depth ?? finalDepth,
+            baseDepth,
             roots: rootMoves.length,
             deepRoots,
             nodes: chosen.nodes,
@@ -595,6 +605,8 @@ document.addEventListener('DOMContentLoaded', () => {
             ms: searchElapsed,
             rank,
             ties: bestMoves.length,
+            intensity,
+            levelThreeExpansion,
             rootScores: finalRanked.map(result => ({
                 row: result.row,
                 col: result.col,
@@ -606,30 +618,65 @@ document.addEventListener('DOMContentLoaded', () => {
     async function fallbackMove(snapshot, player) {
         parallelText.textContent = 'Worker 不可用 · 单线程回退';
         const move = chooseEvaluationMove(snapshot, player);
-        return move ? { ...move, source: 'fallback' } : null;
+        return move
+            ? { ...move, source: 'fallback', intensity: intensityFor(player), levelThreeExpansion }
+            : null;
     }
 
     async function chooseAiMove(version, player) {
         const opponent = player === 1 ? 2 : 1;
         const snapshot = cloneBoard(board);
         // The Black AI opens at the centre; searching an empty board is pure waste.
-        if (player === 1 && history.length === 0) return { row: 7, col: 7, source: 'center' };
+        if (player === 1 && history.length === 0) {
+            return { row: 7, col: 7, source: 'center', intensity: intensityFor(player), levelThreeExpansion };
+        }
         // Only the Black third move is booked (Kagetsu/Ugetsu); later moves search normally.
         const opening = findOpeningMove(snapshot, player);
-        if (opening) return { ...opening, source: 'book' };
+        if (opening) return { ...opening, source: 'book', intensity: intensityFor(player), levelThreeExpansion };
         const win = findImmediateMove(snapshot, player);
-        if (win) return { ...win, source: 'win' };
+        if (win) return { ...win, source: 'win', intensity: intensityFor(player), levelThreeExpansion };
         const block = findImmediateMove(snapshot, opponent);
-        if (block) return { ...block, source: 'block' };
-        // Continuous-four and continuous-threat wins are proofs, so they are played
-        // without asking the search.
+        if (block) return { ...block, source: 'block', intensity: intensityFor(player), levelThreeExpansion };
+        // Both proof searches return their shortest line. A three-ply proof cannot be
+        // beaten by anything except an immediate five (handled above), so it can be
+        // played directly. Longer proofs are compared with the parallel search below.
         const vcf = findVcfWin(snapshot, player);
-        if (vcf) return { ...vcf.move, source: 'vcf', line: vcf.line, nodes: vcf.nodes };
-        const vct = findVctWin(snapshot, player);
-        if (vct) return { ...vct.move, source: 'vct', line: vct.line, nodes: vct.nodes };
+        const vct = vcf && vcf.plies <= 3 ? null : findVctWin(snapshot, player);
+        let proof = null;
+        if (vcf && (!vct || vcf.plies <= vct.plies)) {
+            proof = {
+                ...vcf.move,
+                source: 'vcf',
+                line: vcf.line,
+                nodes: vcf.nodes,
+                plies: vcf.plies,
+                intensity: intensityFor(player),
+                levelThreeExpansion
+            };
+        } else if (vct) {
+            proof = {
+                ...vct.move,
+                source: 'vct',
+                line: vct.line,
+                nodes: vct.nodes,
+                plies: vct.plies,
+                intensity: intensityFor(player),
+                levelThreeExpansion
+            };
+        }
+        if (proof && proof.plies <= 3) return proof;
         const candidates = listEmptyPoints(snapshot);
-        if (typeof Worker === 'undefined') return fallbackMove(snapshot, player);
-        return evaluateInParallel(snapshot, candidates, version, player, intensityFor(player));
+        if (typeof Worker === 'undefined') {
+            return proof || fallbackMove(snapshot, player);
+        }
+        const searched = await evaluateInParallel(snapshot, candidates, version, player, intensityFor(player));
+        if (version !== analysisId) return null;
+        if (!proof || !searched) return proof || searched;
+        // A root mate score uses the same real-ply scale as the proof result. Only a
+        // shorter proven win overrides the proof; a static or losing search score never does.
+        const wins = player === 2 ? searched.score >= WIN_SCORE / 2 : searched.score <= -WIN_SCORE / 2;
+        const searchPlies = wins ? WIN_SCORE - Math.abs(searched.score) : Infinity;
+        return searchPlies < proof.plies ? searched : proof;
     }
 
     async function aiMove() {
@@ -669,8 +716,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (meta && meta.source) move.source = meta.source;
         if (meta) {
             const search = {};
-            for (const key of ['score', 'depth', 'roots', 'nodes', 'totalNodes', 'cutoffs', 'ms', 'rank', 'ties']) {
+            for (const key of [
+                'score', 'depth', 'baseDepth', 'roots', 'deepRoots', 'nodes', 'totalNodes',
+                'cutoffs', 'ms', 'rank', 'ties', 'intensity', 'plies'
+            ]) {
                 if (typeof meta[key] === 'number') search[key] = meta[key];
+            }
+            if (typeof meta.levelThreeExpansion === 'boolean') {
+                search.levelThreeExpansion = meta.levelThreeExpansion;
             }
             if (Array.isArray(meta.line)) {
                 search.line = meta.line.map(point => ({ row: point.row, col: point.col }));
@@ -748,29 +801,99 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isAiPlayer(currentPlayer)) setTimeout(aiMove, 80);
     }
 
-    // Keep exported records focused on game identity, outcome, and played moves.
+    // Records keep the full game identity, the settings that produced it, the result and
+    // the search telemetry already collected per move. The extra fields are diagnostic:
+    // they make a lost (or unusually fast) game reproducible without changing how the AI
+    // plays. `settings` keeps the names understood by bench/records.mjs.
     function buildGameRecord() {
-        return {
-            format: 'gomoku-game-record',
-            version: 1,
-            exportedAt: new Date().toISOString(),
-            boardSize: SIZE,
-            players: {
-                black: selfPlay ? 'AI' : (HUMAN === 1 ? 'human' : 'AI'),
-                white: selfPlay ? 'AI' : (HUMAN === 2 ? 'human' : 'AI')
-            },
-            result: gameResult
-                ? {
-                    status: gameResult.status,
-                    winner: gameResult.winner
-                }
-                : { status: 'unknown', winner: null },
-            moves: history.map((move, index) => ({
+        const mode = selfPlay ? 'self-play' : 'human-vs-ai';
+        const settings = {
+            mode,
+            speed: selfPlay ? 'standard' : speedMode,
+            depth: selfPlay ? 10 : searchDepth(),
+            attackIntensity: selfPlay ? null : attackIntensity,
+            blackIntensity: selfPlay ? blackIntensity : attackIntensity,
+            whiteIntensity: selfPlay ? whiteIntensity : attackIntensity,
+            levelThreeExpansion,
+            rootLimit: ROOT_LIMIT,
+            workerCount: typeof Worker === 'undefined' ? 0 : POOL_SIZE,
+            search: 'alpha-beta-pvs'
+        };
+        const moves = history.map((move, index) => {
+            const entry = {
                 ply: index + 1,
                 color: move.player === 1 ? 'black' : 'white',
                 row: move.row,
                 col: move.col
-            }))
+            };
+            if (move.source) entry.source = move.source;
+            if (move.search) entry.search = move.search;
+            return entry;
+        });
+        const sourceCounts = {};
+        let searchMs = 0;
+        let nodes = 0;
+        let maxDepth = 0;
+        let searchMoves = 0;
+        let mateMoves = 0;
+        for (const move of history) {
+            const source = move.source || 'unknown';
+            sourceCounts[source] = (sourceCounts[source] || 0) + 1;
+            if (!move.search) continue;
+            searchMoves++;
+            searchMs += move.search.ms || 0;
+            nodes += move.search.totalNodes ?? move.search.nodes ?? 0;
+            maxDepth = Math.max(maxDepth, move.search.depth ?? move.search.baseDepth ?? 0);
+            if (typeof move.search.score === 'number' && Math.abs(move.search.score) >= WIN_SCORE / 2) {
+                mateMoves++;
+            }
+        }
+        const result = gameResult
+            ? {
+                status: gameResult.status,
+                winner: gameResult.winner,
+                finishReason: gameResult.status === 'win' ? 'five' : (gameResult.status === 'draw' ? 'board-full' : 'unknown'),
+                winningLine: gameResult.status === 'win' && Array.isArray(winningLine)
+                    ? winningLine.map(point => ({ row: point.row, col: point.col }))
+                    : null,
+                winningLength: gameResult.status === 'win' && Array.isArray(winningLine) ? winningLine.length : null,
+                moveCount: history.length,
+                durationSeconds: elapsedSeconds
+            }
+            : { status: 'unknown', winner: null, finishReason: 'unknown', winningLine: null, winningLength: null, moveCount: history.length, durationSeconds: elapsedSeconds };
+        return {
+            format: 'gomoku-game-record',
+            version: 2,
+            exportedAt: new Date().toISOString(),
+            startedAt: new Date(startedAt).toISOString(),
+            boardSize: SIZE,
+            mode,
+            players: {
+                black: selfPlay ? 'AI' : (HUMAN === 1 ? 'human' : 'AI'),
+                white: selfPlay ? 'AI' : (HUMAN === 2 ? 'human' : 'AI'),
+                humanColor: selfPlay ? null : (HUMAN === 1 ? 'black' : 'white')
+            },
+            settings,
+            engine: {
+                name: 'GomokuEngine',
+                search: 'Alpha-Beta PVS + VCF/VCT',
+                rootLimit: ROOT_LIMIT,
+                workerCount: typeof Worker === 'undefined' ? 0 : POOL_SIZE
+            },
+            result,
+            summary: {
+                moves: history.length,
+                aiMoves: history.length - (sourceCounts.human || 0),
+                humanMoves: sourceCounts.human || 0,
+                searchMoves,
+                mateMoves,
+                sources: sourceCounts,
+                totalSearchMs: Math.round(searchMs),
+                totalNodes: nodes,
+                averageSearchMs: searchMoves ? Math.round((searchMs / searchMoves) * 10) / 10 : 0,
+                maxDepth
+            },
+            moves
         };
     }
 
