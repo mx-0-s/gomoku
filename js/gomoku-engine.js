@@ -101,6 +101,10 @@
     };
     const QUIESCE_PLIES = 4;
     const QUIESCE_NODES = 32;
+    // A root move that makes a four forces the opponent's next block. At the root a
+    // two-ply extension after such a forcing move is cheap and lets D10 see the common
+    // counter-threat: block the four, then the blocker itself has a VCF.
+    const FORCED_BLOCK_EXTENSION = 2;
     const SCORES = {
         openFour: 100_000,
         doubleOpenFour: 500_000,
@@ -641,10 +645,13 @@
     // way down. Returns `{ move, line, nodes }` for a proven win, or null.
     function findVcfWin(board, player, maxDepth = VCF_MAX_DEPTH) {
         const opponent = player === 1 ? 2 : 1;
-        const budget = { nodes: 0 };
+        // `maxDepth` keeps its historical meaning: a ply budget, with each forcing
+        // four and its forced block consuming two units. Internally the search counts
+        // attacker moves, which is easier to iterate for a shortest proof.
+        const maxMoves = Math.max(1, Math.ceil(maxDepth / 2));
 
-        function search(depth) {
-            if (depth <= 0 || budget.nodes >= VCF_MAX_NODES) return null;
+        function search(moves, budget) {
+            if (moves <= 0 || budget.nodes >= VCF_MAX_NODES) return null;
             budget.nodes++;
             for (const move of listCandidateMoves(board)) {
                 // Structural prefilter: a forcing move either wins or leaves a five point.
@@ -655,7 +662,7 @@
                 board[move.row][move.col] = player;
                 if (checkWin(board, move.row, move.col, player)) {
                     board[move.row][move.col] = 0;
-                    return [move];
+                    return { line: [move], plies: 1, need: 1 };
                 }
                 // The opponent moves next. If he can still complete a five, he simply wins
                 // before our four is converted, so this move cannot start a forcing line.
@@ -672,7 +679,9 @@
                 // Two five points means the block cannot cover both: open four or double four.
                 if (fives.length >= 2) {
                     board[move.row][move.col] = 0;
-                    return [move];
+                    // This move creates two five points. The defender can block one, and
+                    // then the attacker completes the other: three real plies from here.
+                    return { line: [move], plies: 3, need: 1 };
                 }
                 const block = fives[0];
                 board[block.row][block.col] = opponent;
@@ -680,16 +689,44 @@
                 // threat kills this line: he would win instead of answering.
                 const counter = checkWin(board, block.row, block.col, opponent)
                     || findImmediateMove(board, opponent) !== null;
-                const deeper = counter ? null : search(depth - 2);
+                const deeper = counter ? null : search(moves - 1, budget);
                 board[block.row][block.col] = 0;
                 board[move.row][move.col] = 0;
-                if (deeper) return [move, ...deeper];
+                if (deeper) {
+                    return {
+                        line: [move, ...deeper.line],
+                        plies: 2 + deeper.plies,
+                        need: 1 + deeper.need
+                    };
+                }
             }
             return null;
         }
 
-        const line = search(maxDepth);
-        return line ? { move: line[0], line, nodes: budget.nodes } : null;
+        // Probe first so a position with no VCF still costs one bounded search. Only
+        // when a proof exists is the iterative-deepening pass worth paying for.
+        const probeBudget = { nodes: 0 };
+        const probe = search(maxMoves, probeBudget);
+        if (!probe) return null;
+        let best = probe;
+        let totalNodes = probeBudget.nodes;
+        if (probe.need > 1) {
+            for (let limit = 1; limit <= probe.need; limit++) {
+                const budget = { nodes: 0 };
+                const found = search(limit, budget);
+                totalNodes += budget.nodes;
+                if (found) {
+                    best = found;
+                    break;
+                }
+            }
+        }
+        return {
+            move: best.line[0],
+            line: best.line,
+            nodes: totalNodes,
+            plies: best.plies
+        };
     }
 
     // The strongest pattern `player` can still create on an empty point. Measured with
@@ -860,85 +897,135 @@
     // root moves that themselves create a four or a live three.
     function findVctWin(board, player, maxDepth = VCT_MAX_DEPTH, maxNodes = activeStyle.vctNodes, options = {}) {
         const opponent = player === 1 ? 2 : 1;
-        const budget = { nodes: 0 };
         const handleDefenderThreats = options.handleDefenderThreats === true;
 
-        function search(depth) {
-            if (depth <= 0 || budget.nodes >= maxNodes) return null;
-            budget.nodes++;
+        function run(limit, budget) {
+            function search(depth) {
+                if (depth <= 0 || budget.nodes >= maxNodes) return null;
+                budget.nodes++;
 
-            const win = findImmediateMove(board, player);
-            if (win) return [win];
+                const win = findImmediateMove(board, player);
+                if (win) return { line: [win], plies: 1, need: 1 };
 
-            let defenderFive = null;
-            let defenderHasFourThreat = false;
-            if (handleDefenderThreats) {
-                const defenderFives = fivePointList(board, opponent, 2);
-                // Two immediate five points cannot both be blocked; only an
-                // immediate win for the attacker (handled above) would save him.
-                if (defenderFives.length >= 2) return null;
-                if (defenderFives.length === 1) defenderFive = defenderFives[0];
-                defenderHasFourThreat = hasFourThreat(board, opponent);
-            } else {
-                if (findImmediateMove(board, opponent)) return null;
-                if (hasFourThreat(board, opponent)) return null;
-            }
-
-            for (const move of vctMoves(board, player)) {
-                const analysis = move.analysis;
-                // A defender five point has to be occupied unless this move wins
-                // immediately, which was handled above. Only an attacker that can
-                // block and still make a threat can continue a VCT proof here.
-                if (defenderFive
-                    && (move.row !== defenderFive.row || move.col !== defenderFive.col)) continue;
-                // Two distinct five points cannot both be blocked.
-                if (analysis.fivePoints >= 2) return [move];
-                if (analysis.fivePoints === 1) {
-                    board[move.row][move.col] = player;
-                    const fives = fivePointsThrough(board, move.row, move.col, player);
-                    if (fives.length === 0) {
-                        board[move.row][move.col] = 0;
-                        continue;
-                    }
-                    const block = fives[0];
-                    board[block.row][block.col] = opponent;
-                    const deeper = search(depth - 2);
-                    board[block.row][block.col] = 0;
-                    board[move.row][move.col] = 0;
-                    if (deeper) return [move, block, ...deeper];
-                    continue;
+                let defenderFive = null;
+                let defenderHasFourThreat = false;
+                if (handleDefenderThreats) {
+                    const defenderFives = fivePointList(board, opponent, 2);
+                    // Two immediate five points cannot both be blocked; only an
+                    // immediate win for the attacker (handled above) would save him.
+                    if (defenderFives.length >= 2) return null;
+                    if (defenderFives.length === 1) defenderFive = defenderFives[0];
+                    defenderHasFourThreat = hasFourThreat(board, opponent);
+                } else {
+                    if (findImmediateMove(board, opponent)) return null;
+                    if (hasFourThreat(board, opponent)) return null;
                 }
-                if (analysis.openThree >= 1) {
-                    board[move.row][move.col] = player;
-                    // A live three only forces the defender to answer when the
-                    // defender has no four-creating counter-move left. The single
-                    // defender five point (if any) was occupied by this move.
-                    if (handleDefenderThreats && defenderHasFourThreat
-                        && hasFourThreat(board, opponent)) {
-                        board[move.row][move.col] = 0;
-                        continue;
+
+                for (const move of vctMoves(board, player)) {
+                    const analysis = move.analysis;
+                    // A defender five point has to be occupied unless this move wins
+                    // immediately, which was handled above. Only an attacker that can
+                    // block and still make a threat can continue a VCT proof here.
+                    if (defenderFive
+                        && (move.row !== defenderFive.row || move.col !== defenderFive.col)) continue;
+                    // Two distinct five points cannot both be blocked.
+                    if (analysis.fivePoints >= 2) {
+                        return { line: [move], plies: 3, need: 1 };
                     }
-                    const defenses = openThreeDefensePoints(board, move.row, move.col, player);
-                    let line = null;
-                    if (defenses.length > 0) {
-                        line = [];
-                        for (const defense of defenses) {
-                            board[defense.row][defense.col] = opponent;
-                            const deeper = search(depth - 2);
-                            board[defense.row][defense.col] = 0;
-                            if (!deeper) { line = null; break; }
-                            if (line.length === 0) line = [defense, ...deeper];
+                    if (analysis.fivePoints === 1) {
+                        board[move.row][move.col] = player;
+                        const fives = fivePointsThrough(board, move.row, move.col, player);
+                        if (fives.length === 0) {
+                            board[move.row][move.col] = 0;
+                            continue;
                         }
+                        const block = fives[0];
+                        board[block.row][block.col] = opponent;
+                        const deeper = search(depth - 2);
+                        board[block.row][block.col] = 0;
+                        board[move.row][move.col] = 0;
+                        if (deeper) {
+                            return {
+                                line: [move, block, ...deeper.line],
+                                plies: 2 + deeper.plies,
+                                need: 2 + deeper.need
+                            };
+                        }
+                        continue;
                     }
-                    board[move.row][move.col] = 0;
-                    if (line) return [move, ...line];
+                    if (analysis.openThree >= 1) {
+                        board[move.row][move.col] = player;
+                        // A live three only forces the defender to answer when the
+                        // defender has no four-creating counter-move left. The single
+                        // defender five point (if any) was occupied by this move.
+                        if (handleDefenderThreats && defenderHasFourThreat
+                            && hasFourThreat(board, opponent)) {
+                            board[move.row][move.col] = 0;
+                            continue;
+                        }
+                        const defenses = openThreeDefensePoints(board, move.row, move.col, player);
+                        if (defenses.length > 0) {
+                            let worst = null;
+                            let worstDefense = null;
+                            let deepestNeed = 0;
+                            let survives = true;
+                            for (const defense of defenses) {
+                                board[defense.row][defense.col] = opponent;
+                                const deeper = search(depth - 2);
+                                board[defense.row][defense.col] = 0;
+                                if (!deeper) { survives = false; break; }
+                                if (deeper.need > deepestNeed) deepestNeed = deeper.need;
+                                // The defender chooses the longest resistance, so the
+                                // distance of this move is the maximum over defenses.
+                                if (!worst || deeper.plies > worst.plies) {
+                                    worst = deeper;
+                                    worstDefense = defense;
+                                }
+                            }
+                            board[move.row][move.col] = 0;
+                            if (survives && worst) {
+                                return {
+                                    line: [move, worstDefense, ...worst.line],
+                                    plies: 2 + worst.plies,
+                                    need: 2 + deepestNeed
+                                };
+                            }
+                            continue;
+                        }
+                        board[move.row][move.col] = 0;
+                    }
                 }
+                return null;
             }
-            return null;
+
+            return search(limit);
         }
 
-        const line = search(maxDepth);
-        return line ? { move: line[0], line, nodes: budget.nodes } : null;
+        // Existence probe first: most VCT calls fail, and only a proof is worth the
+        // extra iterative-deepening pass. The first proof at the smallest budget is
+        // the shortest forcing line; `plies` is the real number of moves to the five.
+        const probeBudget = { nodes: 0 };
+        const probe = run(maxDepth, probeBudget);
+        if (!probe) return null;
+        let best = probe;
+        let totalNodes = probeBudget.nodes;
+        if (probe.need > 1) {
+            for (let limit = 1; limit <= probe.need; limit++) {
+                const budget = { nodes: 0 };
+                const found = run(limit, budget);
+                totalNodes += budget.nodes;
+                if (found) {
+                    best = found;
+                    break;
+                }
+            }
+        }
+        return {
+            move: best.line[0],
+            line: best.line,
+            nodes: totalNodes,
+            plies: best.plies
+        };
     }
 
     // Quiescence for forcing threats. Without it every leaf that reaches a five point
@@ -1159,9 +1246,11 @@
         // answer it first, which is what the defender-threat-aware VCT models.
         const rootAnalysis = analyzePlacement(board, move.row, move.col, player);
         const rootQuiet = rootAnalysis.fivePoints === 0 && rootAnalysis.openThree === 0;
+        const forcedExtension = rootAnalysis.fivePoints > 0 ? FORCED_BLOCK_EXTENSION : 0;
         const searchBoard = cloneBoard(board);
         searchBoard[move.row][move.col] = player;
-        const context = { nodes: 0, cutoffs: 0, shallowDepth: depth - 1 };
+        const alphaDepth = depth - 1 + forcedExtension;
+        const context = { nodes: 0, cutoffs: 0, shallowDepth: alphaDepth };
         const opponent = player === 1 ? 2 : 1;
         const baseKey = positionKey(board);
         const moveIndex = (move.row * SIZE + move.col) * 2 + (player - 1);
@@ -1178,7 +1267,8 @@
                 return {
                     row: move.row,
                     col: move.col,
-                    score: opponent === 2 ? WIN_SCORE - 1 : -WIN_SCORE + 1,
+                    // The root move itself is one ply; the opponent's five is the second.
+                    score: opponent === 2 ? WIN_SCORE - 2 : -WIN_SCORE + 2,
                     nodes: 1,
                     cutoffs: 0,
                     depth
@@ -1186,7 +1276,7 @@
             }
             const counter = findVcfWin(searchBoard, opponent);
             if (counter) {
-                const penalty = Math.min(counter.line.length * 2, WIN_SCORE / 2);
+                const penalty = Math.min(1 + counter.plies, WIN_SCORE / 2);
                 return {
                     row: move.row,
                     col: move.col,
@@ -1200,7 +1290,7 @@
                 ? findVctWin(searchBoard, opponent, VCT_MAX_DEPTH, VCT_DEFENSE_NODES)
                 : findVctWin(searchBoard, opponent, VCT_MAX_DEPTH, VCT_DEFENSE_NODES, { handleDefenderThreats: true });
             if (threats) {
-                const penalty = Math.min(threats.line.length * 2, WIN_SCORE / 2);
+                const penalty = Math.min(1 + threats.plies, WIN_SCORE / 2);
                 return {
                     row: move.row,
                     col: move.col,
@@ -1213,7 +1303,7 @@
         }
         const result = alphaBeta(
             searchBoard,
-            depth - 1,
+            alphaDepth,
             -Infinity,
             Infinity,
             player === 1 ? 2 : 1,
@@ -1232,8 +1322,8 @@
         const block = findImmediateMove(board, player === 1 ? 2 : 1);
         if (block) return block;
         const vcf = findVcfWin(board, player);
-        if (vcf) return vcf.move;
         const vct = findVctWin(board, player);
+        if (vcf && (!vct || vcf.plies <= vct.plies)) return vcf.move;
         if (vct) return vct.move;
         const moves = listEmptyPoints(board).map(move => ({ ...move, score: scoreMove(board, move.row, move.col, player) }));
         moves.sort((a, b) => b.score - a.score);

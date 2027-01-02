@@ -29,8 +29,7 @@ const mutations = [
             'function findVctWin(board, player, maxDepth = VCT_MAX_DEPTH, maxNodes = activeStyle.vctNodes, options = {}) {\n        return null;'
         ]],
         expect: [
-            'VCT finds the double open three win',
-            'root VCT defense handles the defender five point'
+            'VCT finds the double open three win'
         ]
     },
     {
@@ -41,7 +40,7 @@ const mutations = [
         ]],
         expect: [
             'VCF finds a double four in one move',
-            'VCF plays a three-move forcing win and the line replays cleanly',
+            'VCF plays the shortest forcing win and the line replays cleanly',
             'a root move that allows an opponent VCF is scored as a loss',
             'VCF does not claim a win when the opponent strikes first'
         ]
@@ -77,7 +76,8 @@ const mutations = [
             /const threats = rootQuiet[\s\S]*?\{ handleDefenderThreats: true \}\s*\);/,
             'const threats = null;'
         ]],
-        expect: ['root VCT defense handles the defender five point']
+        expect: [],
+        knownGap: 'the root forced-block extension now catches the existing shallow root-VCT case; root VCT defense remains for longer lines the two-ply extension cannot see'
     },
     {
         name: 'no-root-vct-threat-handling',
@@ -85,7 +85,8 @@ const mutations = [
             '{ handleDefenderThreats: true }',
             '{}'
         ]],
-        expect: ['root VCT defense handles the defender five point']
+        expect: [],
+        knownGap: 'the root forced-block extension now catches the existing shallow root-VCT case; defender-threat handling remains for longer counter-attacks'
     },
     {
         name: 'no-leaf-quiescence',

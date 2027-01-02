@@ -197,7 +197,7 @@ export const cases = [
         }
     },
     {
-        name: 'VCF plays a three-move forcing win and the line replays cleanly',
+        name: 'VCF plays the shortest forcing win and the line replays cleanly',
         check(engine) {
             const stones = [];
             for (const [row, col] of [[4, 6], [5, 7], [6, 5], [7, 5], [7, 7], [8, 7], [8, 9]]) stones.push([row, col, 1]);
@@ -205,7 +205,9 @@ export const cases = [
             const current = board(engine, stones);
             const result = engine.findVcfWin(current, 2);
             if (!result) return 'no VCF found';
-            if (result.line.length !== 3) return `expected 3 moves, got ${result.line.length}`;
+            if (result.line.length !== 2) return `expected the 2-move proof, got ${result.line.length}`;
+            if (result.move.row !== 7 || result.move.col !== 6) return `expected the shortest proof at (7,6), got (${result.move.row},${result.move.col})`;
+            if (result.plies !== 5) return `expected 5 real plies, got ${result.plies}`;
             const replay = replayVcf(engine, current, 2, result.line);
             if (replay !== true) return `line does not replay: ${replay}`;
             if (current.flat().filter(Boolean).length !== 13) return 'the search mutated the board';
